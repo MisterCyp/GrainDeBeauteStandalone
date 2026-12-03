@@ -19,3 +19,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "graindebeaute_android_standalone"
 include(":app")
+include(":sam-lab")
+project(":sam-lab").projectDir = file("experiments/android-sam")

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revue des détourages</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #131a20; color: #eef4f7; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { width: min(100% - 32px, 1360px); margin: 24px auto; }
+  h1, h2, p, figure { margin: 0; }
+  h1 { font-size: 1.65rem; }
+  .bar, .review { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0; }
+  .grow { flex: 1; }
+  .images { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .images.large { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  figure { background: #1d2730; padding: 8px; border-radius: 12px; }
+  figure img { width: 100%; aspect-ratio: 1; object-fit: contain; display: block; background: #10161b; border-radius: 7px; }
+  figcaption { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 3px 4px; }
+  button, select, textarea { font: inherit; color: inherit; border: 1px solid #536474; background: #202c37; border-radius: 8px; padding: 8px 11px; }
+  button { min-height: 40px; }
+  button:disabled { opacity: .48; }
+  button.primary { background: #a4ead7; color: #102b28; border-color: #a4ead7; font-weight: 650; }
+  label { display: grid; gap: 6px; }
+  textarea { width: 100%; resize: vertical; }
+  .muted, .area { color: #bbcbd5; }
+  #label-position { font-weight: 640; }
+  @media (max-width: 760px) { .images { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 380px) { main { width: calc(100% - 20px); } .images { gap: 8px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Revue des détourages</h1>
+  <div class="bar">
+    <button id="previous" type="button">← Précédente</button>
+    <select id="capture" aria-label="Capture à examiner"></select>
+    <button id="next" type="button">Suivante →</button>
+    <span id="label-position" class="grow" aria-live="polite"></span>
+    <button id="zoom" type="button" aria-pressed="false">Agrandir</button>
+  </div>
+  <div id="images" class="images">
+    <figure><img id="photo" alt="Photo sans contour"><figcaption>Photo</figcaption></figure>
+    <figure><img id="reference" alt="OpenCV avant modification"><figcaption>OpenCV actuel <span id="reference-area" class="area"></span></figcaption></figure>
+    <figure><img id="candidate" alt="Variante OpenCV proposée"><figcaption>Variante OpenCV <span id="candidate-area" class="area"></span></figcaption></figure>
+    <figure><img id="sam" alt="Contour SAM 2.1 et point utilisé"><figcaption>SAM 2.1 <span id="sam-area" class="area"></span></figcaption></figure>
+  </div>
+  <div class="review">
+    <label>Quel contour préfères-tu ?
+      <select id="choice">
+        <option value="">À revoir</option>
+        <option value="reference">OpenCV actuel</option>
+        <option value="candidate">La variante OpenCV</option>
+        <option value="sam">SAM 2.1</option>
+        <option value="equal">Plusieurs se valent</option>
+        <option value="none">Aucun contour ne convient</option>
+        <option value="uncertain">Difficile à juger</option>
+      </select>
+    </label>
+    <span id="count" class="grow muted" aria-live="polite"></span>
+    <button id="export" class="primary" type="button">Exporter mes avis</button>
+    <button id="import" type="button">Reprendre un export</button>
+    <input id="import-file" type="file" accept=".json,application/json" hidden>
+  </div>
+  <label>Commentaire
+    <textarea id="note" rows="3" placeholder="Ex. suit un poil en bas ou coupe le bord clair à gauche"></textarea>
+  </label>
+  <p id="status" class="muted" role="status"></p>
+</main>
+<script src="review-data.js"></script>
+<script>
+(() => {
+  const { id, captures } = window.reviewData;
+  const key = "grainbeaute-review-" + id;
+  const elements = name => document.getElementById(name);
+  const capture = elements("capture");
+  const choice = elements("choice");
+  const note = elements("note");
+  const status = elements("status");
+  const validChoices = new Set(Array.from(choice.options, option => option.value));
+  const format = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 });
+  let state = { index: 0, reviews: {} };
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) || "null");
+    if (stored?.reviews && Number.isInteger(stored.index)) state = stored;
+  } catch { status.textContent = "Le navigateur bloque la reprise automatique. Exporte tes avis pour les conserver."; }
+  state.index = Math.min(captures.length - 1, Math.max(0, state.index));
+  for (const review of Object.values(state.reviews)) {
+    if (review?.choice === "archive") review.choice = "";
+  }
+
+  function persist() {
+    try { localStorage.setItem(key, JSON.stringify(state)); }
+    catch { status.textContent = "Sauvegarde automatique indisponible. Exporte tes avis pour les conserver."; }
+  }
+
+  function refreshCounts() {
+    const reviewed = captures.filter(row => state.reviews[row.capture]?.choice || state.reviews[row.capture]?.note?.trim()).length;
+    elements("count").textContent = reviewed + " / " + captures.length + " photos commentées ou notées";
+    elements("export").disabled = reviewed === 0;
+  }
+
+  function show() {
+    const row = captures[state.index];
+    const evaluation = state.reviews[row.capture];
+    capture.selectedIndex = state.index;
+    ["photo", "reference", "candidate", "sam"].forEach(name => { elements(name).src = row[name]; });
+    ["reference", "candidate", "sam"].forEach(name => {
+      const value = row[name + "Area"];
+      const target = elements(name + "-area");
+      target.textContent = value == null ? (name === "sam" && row.samError ? row.samError : "Contour absent") : format.format(value) + " mm²";
+    });
+    choice.value = evaluation?.choice ?? "";
+    note.value = evaluation?.note ?? "";
+    elements("previous").disabled = state.index === 0;
+    elements("next").disabled = state.index === captures.length - 1;
+    elements("label-position").textContent = (state.index + 1) + " / " + captures.length;
+    refreshCounts();
+  }
+
+  function save() {
+    const row = captures[state.index];
+    state.reviews[row.capture] = { capture: row.capture, choice: choice.value, note: note.value };
+    persist();
+    refreshCounts();
+  }
+
+  function move(index) {
+    if (index < 0 || index >= captures.length) return;
+    state.index = index;
+    persist();
+    show();
+  }
+
+  for (const row of captures) {
+    const option = new Option("Capture " + row.capture, row.capture);
+    capture.add(option);
+  }
+  capture.addEventListener("change", () => move(capture.selectedIndex));
+  elements("previous").onclick = () => move(state.index - 1);
+  elements("next").onclick = () => move(state.index + 1);
+  elements("zoom").onclick = event => {
+    const enlarged = elements("images").classList.toggle("large");
+    event.target.setAttribute("aria-pressed", enlarged);
+    event.target.textContent = enlarged ? "Réduire" : "Agrandir";
+  };
+  choice.addEventListener("change", save);
+  note.addEventListener("input", save);
+  elements("export").onclick = () => {
+    const reviews = captures.map(row => state.reviews[row.capture]).filter(row => row?.choice || row?.note?.trim());
+    const blob = new Blob([JSON.stringify({ dataset: id, reviews }, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "avis-detourage.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  elements("import").onclick = () => elements("import-file").click();
+  elements("import-file").onchange = async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    try {
+      const imported = JSON.parse(await file.text());
+      if (imported.dataset !== id || !Array.isArray(imported.reviews)) throw new Error();
+      const byId = new Map(imported.reviews.map(row => [Number(row.capture), row]));
+      let updated = 0;
+      for (const captureRow of captures) {
+        const row = byId.get(captureRow.capture);
+        if (!row || (!validChoices.has(row.choice) && row.choice !== "archive") || typeof row.note !== "string") continue;
+        const current = state.reviews[captureRow.capture];
+        if (current?.choice || current?.note?.trim()) continue;
+        state.reviews[captureRow.capture] = {
+          capture: captureRow.capture, choice: row.choice === "archive" ? "" : row.choice, note: row.note
+        };
+        updated++;
+      }
+      persist();
+      show();
+      status.textContent = updated + " avis importés. Les avis déjà présents ont été conservés.";
+    } catch { status.textContent = "Ce fichier ne correspond pas à cette revue."; }
+    finally { event.target.value = ""; }
+  };
+  show();
+})();
+</script>
+</body>
+</html>
