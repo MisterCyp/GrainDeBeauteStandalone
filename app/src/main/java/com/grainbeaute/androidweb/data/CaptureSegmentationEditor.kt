@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.PointF
+import android.os.SystemClock
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.grainbeaute.androidweb.model.LocalCapture
@@ -19,6 +20,8 @@ import java.util.UUID
 
 internal enum class SegmentationModel(val label: String) {
     OPENCV("OpenCV"), SAM("SAM 2.1");
+
+    val usesPoint: Boolean get() = this == SAM
 }
 
 internal class CaptureSegmentationEditor(private val context: Context, capture: LocalCapture) {
@@ -43,6 +46,8 @@ internal class CaptureSegmentationEditor(private val context: Context, capture: 
         val point: SegmentationPoint?,
         val revision: Int,
         val alreadySaved: Boolean = false,
+        val durationMs: Long? = null,
+        val predictionTimes: SamEngine.PredictionTimes? = null,
     )
 
     suspend fun open(): Source = onWorker {
@@ -58,6 +63,7 @@ internal class CaptureSegmentationEditor(private val context: Context, capture: 
     }
 
     suspend fun preview(model: SegmentationModel, point: SegmentationPoint, recalculate: Boolean): Preview = onWorker {
+        val started = SystemClock.elapsedRealtime()
         revision += 1
         if (model == SegmentationModel.OPENCV && !recalculate && savedOpenCv != null) {
             val saved = previousResultPath?.let { BitmapFactory.decodeFile(it) }
@@ -72,23 +78,25 @@ internal class CaptureSegmentationEditor(private val context: Context, capture: 
         val output = File(folder, "preview-$revision.png")
         previewFile?.delete()
         previewFile = output
-        val appliedPoint = point.takeIf { model == SegmentationModel.SAM }
+        val appliedPoint = point.takeIf { model.usesPoint }
+        var predictionTimes: SamEngine.PredictionTimes? = null
         val result = if (appliedPoint == null) {
             session.callAttr("preview_opencv", output.path)
         } else {
-            val x = appliedPoint.x * crop.width
-            val y = appliedPoint.y * crop.height
+            val x = point.x * crop.width
+            val y = point.y * crop.height
             val logits = File(folder, "sam-mask.f32")
             try {
-                SamEngineCache.predict(context, folder.name, crop, PointF(x, y), logits)
-                session.callAttr("preview_sam", logits.path, appliedPoint.x, appliedPoint.y, output.path)
+                predictionTimes = SamEngineCache.predict(context, folder.name, crop, PointF(x, y), logits)
+                session.callAttr("preview_sam", logits.path, point.x, point.y, output.path)
             } finally {
                 logits.delete()
             }
         }
         val fields = JSONObject(result.toString())
-        Preview(checkNotNull(BitmapFactory.decodeFile(output.path)), fields.getDouble("area"),
-            fields.getDouble("diameter"), model, appliedPoint, revision)
+        val image = checkNotNull(BitmapFactory.decodeFile(output.path))
+        Preview(image, fields.getDouble("area"), fields.getDouble("diameter"), model, appliedPoint, revision,
+            durationMs = SystemClock.elapsedRealtime() - started, predictionTimes = predictionTimes)
     }
 
     suspend fun save(preview: Preview, output: File): String = onWorker {

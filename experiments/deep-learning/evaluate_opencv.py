@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from time import perf_counter
 
 import cv2
 import numpy as np
@@ -64,29 +63,38 @@ def image_url(pixels):
     return "data:image/webp;base64," + base64.b64encode(encoded).decode("ascii")
 
 
+def sam_input(rgb):
+    scaled = cv2.resize(rgb, (1024, 1024), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255
+    mean = np.array([0.485, 0.456, 0.406], np.float32)
+    std = np.array([0.229, 0.224, 0.225], np.float32)
+    return ((scaled - mean) / std).transpose(2, 0, 1)[None].copy()
+
+
 class SamReview:
     def __init__(self, models):
         options = ort.SessionOptions()
         options.intra_op_num_threads = 4
-        self.encoder = ort.InferenceSession(str(models / "sam-encoder.onnx"), options, providers=["CPUExecutionProvider"])
-        self.decoder = ort.InferenceSession(str(models / "sam-decoder.onnx"), options, providers=["CPUExecutionProvider"])
+        self.encoder = ort.InferenceSession(str(models / "sam-encoder.onnx"), options,
+                                            providers=["CPUExecutionProvider"])
+        self.decoder = ort.InferenceSession(
+            str(models / "sam-decoder.onnx"), options, providers=["CPUExecutionProvider"])
 
-    def preview(self, editor, directory):
-        width, height = editor.image.shape[1], editor.image.shape[0]
-        x, y = json.loads(editor.automatic_point())
-        rgb = cv2.cvtColor(editor.image, cv2.COLOR_BGRA2RGB)
-        scaled = cv2.resize(rgb, (1024, 1024), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255
-        mean = np.array([0.485, 0.456, 0.406], np.float32)
-        std = np.array([0.229, 0.224, 0.225], np.float32)
-        tensor = ((scaled - mean) / std).transpose(2, 0, 1)[None].copy()
+    def logits(self, rgb, x, y):
+        tensor = sam_input(rgb)
         encoded = self.encoder.run(["image_embed", "high_res_0", "high_res_1"], {"image": tensor})
         inputs = dict(zip(("image_embed", "high_res_0", "high_res_1"), encoded))
         inputs["point_coords"] = np.array([[[x * 1024, y * 1024]]], np.float32)
         inputs["point_labels"] = np.array([[1]], np.int64)
         masks, scores = self.decoder.run(["mask_logits", "iou"], inputs)
         best = int(scores[0, 1:].argmax()) + 1
+        return masks[0, best]
+
+    def preview(self, editor, directory, point=None):
+        height, width = editor.image.shape[:2]
+        x, y = point if point is not None else json.loads(editor.automatic_point())
+        rgb = cv2.cvtColor(editor.image, cv2.COLOR_BGRA2RGB)
         logits = directory / "sam.f32"
-        masks[0, best].astype("<f4").tofile(logits)
+        self.logits(rgb, x, y).astype("<f4").tofile(logits)
         path = directory / "sam.png"
         try:
             data = json.loads(editor.preview_sam(str(logits), x, y, str(path)))

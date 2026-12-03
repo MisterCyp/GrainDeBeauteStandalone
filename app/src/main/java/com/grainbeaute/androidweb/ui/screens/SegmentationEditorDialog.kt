@@ -53,8 +53,10 @@ internal fun SegmentationEditorDialog(
     val scope = rememberCoroutineScope()
     var source by remember { mutableStateOf<CaptureSegmentationEditor.Source?>(null) }
     var model by remember {
-        mutableStateOf(if (capture.analysisResult?.methodUsed == "SAM" || capture.status == "error")
-            SegmentationModel.SAM else SegmentationModel.OPENCV)
+        mutableStateOf(when (capture.analysisResult?.methodUsed) {
+            "SAM", "EFFICIENT_SAM" -> SegmentationModel.SAM
+            else -> if (capture.status == "error") SegmentationModel.SAM else SegmentationModel.OPENCV
+        })
     }
     var point by remember { mutableStateOf(capture.segmentationPoint) }
     var preview by remember { mutableStateOf<CaptureSegmentationEditor.Preview?>(null) }
@@ -81,7 +83,7 @@ internal fun SegmentationEditorDialog(
         }
     }
 
-    val selectedPoint = point.takeIf { model == SegmentationModel.SAM }
+    val selectedPoint = point.takeIf { model.usesPoint }
     val ready = preview?.takeIf { it.model == model && it.point == selectedPoint && !loading }
     LaunchedEffect(source, model, selectedPoint, attempt, recalculateOpenCv) {
         val opened = source ?: return@LaunchedEffect
@@ -159,8 +161,8 @@ internal fun SegmentationEditorDialog(
                     }
                 }
                 Text(
-                    if (model == SegmentationModel.SAM) "Touchez le grain ou faites glisser le point jaune."
-                    else "OpenCV repère le grain automatiquement. Choisissez SAM 2.1 pour guider le contour avec un point.",
+                    if (model.usesPoint) "Touchez le grain ou faites glisser le point jaune."
+                    else "OpenCV repère le grain automatiquement. Avec SAM, vous pouvez guider le contour avec un point.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 source?.let { opened ->
@@ -168,7 +170,7 @@ internal fun SegmentationEditorDialog(
                         photo = opened.photo,
                         overlay = ready?.image?.takeUnless { showOriginal },
                         point = selectedPoint,
-                        editable = model == SegmentationModel.SAM && !saving,
+                        editable = model.usesPoint && !saving,
                         onPoint = { point = it; showOriginal = false },
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -178,7 +180,7 @@ internal fun SegmentationEditorDialog(
                             label = { Text("Photo seule") },
                             enabled = ready != null,
                         )
-                        if (model == SegmentationModel.SAM) {
+                        if (model.usesPoint) {
                             TextButton(
                                 enabled = !saving && point != opened.automaticPoint,
                                 onClick = { point = opened.automaticPoint; showOriginal = false },
@@ -194,6 +196,17 @@ internal fun SegmentationEditorDialog(
                 ready?.let {
                     Text(String.format(Locale.getDefault(), "Surface %.2f mm²  ·  Diamètre max. %.2f mm", it.area, it.diameter),
                         style = MaterialTheme.typography.titleSmall)
+                    it.durationMs?.let { ms ->
+                        Text(String.format(Locale.getDefault(), "Calcul : %.2f s", ms / 1000.0),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    it.predictionTimes?.let { times ->
+                        val encoding = times.encodeMs?.let { ms -> formatMillis(ms) } ?: "en cache"
+                        Text(
+                            "Chargement ${formatMillis(times.modelLoadMs)} · Encodage $encoding · Masque ${formatMillis(times.decodeMs)}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     if (it.alreadySaved) {
                         TextButton(onClick = {
                             preview = null
@@ -217,6 +230,8 @@ internal fun SegmentationEditorDialog(
         }
     }
 }
+
+private fun formatMillis(value: Long) = String.format(Locale.getDefault(), "%.2f s", value / 1000.0)
 
 @Composable
 private fun SegmentationPhoto(

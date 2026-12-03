@@ -8,6 +8,8 @@ from analysis_runner import (
 )
 from mole_logic import _apply_robust_smoothing, segment_mole_fixed_threshold, segment_mole_smart
 
+MASK_SIZE = 256
+
 
 class SegmentationEditor:
     def __init__(self, original, preview_crop):
@@ -55,10 +57,10 @@ class SegmentationEditor:
 
     def preview_sam(self, logits_path, fx, fy, destination):
         logits = np.fromfile(logits_path, dtype="<f4")
-        if logits.size != 256 * 256:
+        if logits.size != MASK_SIZE * MASK_SIZE:
             raise ValueError("Le résultat SAM est incomplet.")
         height, width = self.visible.shape
-        scores = cv2.resize(logits.reshape(256, 256), (width, height), interpolation=cv2.INTER_LINEAR)
+        scores = cv2.resize(logits.reshape(MASK_SIZE, MASK_SIZE), (width, height), interpolation=cv2.INTER_LINEAR)
         active = (scores > 0) & self.visible
         x = min(int(fx * active.shape[1]), active.shape[1] - 1)
         y = min(int(fy * active.shape[0]), active.shape[0] - 1)
@@ -78,7 +80,10 @@ class SegmentationEditor:
             return self._preview(smoothed, contour, "SAM", destination)
         # Le lissage peut effacer un très petit masque.
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        return self._preview(mask, max(contours, key=cv2.contourArea), "SAM", destination)
+        contour = max(contours, key=cv2.contourArea)
+        if cv2.contourArea(contour) <= 0:
+            raise ValueError("Aucun contour utilisable. Place le point sur le grain, puis réessaie.")
+        return self._preview(mask, contour, "SAM", destination)
 
     def _preview(self, mask, contour, method, destination):
         self.draft = None

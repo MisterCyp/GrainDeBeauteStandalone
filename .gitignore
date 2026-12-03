@@ -29,6 +29,9 @@ local.properties
 # Local development secrets
 local.properties
 gradle.properties
+/signing.properties
+/tests/grainbeaute_backup_*.zip
+/.archive-experiments/
 
 # Heap dumps
 *.hprof

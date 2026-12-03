@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Annoter les contours</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #10181c; color: #eef5f3; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 1330px; margin: auto; padding: 26px clamp(14px, 3vw, 48px) 36px; }
+  h1 { margin: 0; font-size: clamp(24px, 4vw, 36px); letter-spacing: -.035em; }
+  p { color: #b6c6c7; margin: 7px 0; line-height: 1.4; }
+  .bar, .buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .bar { margin: 20px 0 14px; }
+  #count { margin-left: auto; color: #b6c6c7; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 286px; gap: 16px; }
+  .stage { display: grid; place-items: center; min-width: 0; background: #0c1215; border-radius: 12px;
+    border: 1px solid #29383d; overflow: auto; padding: 12px; }
+  .board { width: min(100%, 630px); aspect-ratio: 1; position: relative; }
+  .board.large { width: min(100%, 950px); }
+  .board img, .board canvas { width: 100%; height: 100%; position: absolute; inset: 0; }
+  .board canvas { touch-action: none; cursor: crosshair; }
+  aside { align-self: start; border: 1px solid #29383d; background: #172227; border-radius: 12px; padding: 16px; }
+  fieldset { margin: 0 0 16px; padding: 0; border: 0; min-width: 0; }
+  legend, label.title { font-weight: 650; margin-bottom: 8px; }
+  button, select, textarea { font: inherit; color: inherit; background: #202f35; border: 1px solid #42575e; border-radius: 7px; }
+  button, select { padding: 7px 10px; min-height: 37px; }
+  button { cursor: pointer; }
+  button:hover:enabled { background: #30464c; }
+  button:disabled { opacity: .46; cursor: default; }
+  button[aria-pressed="true"], button.primary { color: #0a2420; background: #82e1c4; border-color: #82e1c4; font-weight: 650; }
+  button.primary:hover:enabled, button[aria-pressed="true"]:hover:enabled { background: #a4ead6; }
+  input { accent-color: #82e1c4; }
+  .range { display: flex; gap: 8px; justify-content: space-between; align-items: center; margin-top: 8px; font-size: .9rem; }
+  .range input { width: 110px; }
+  .hint { font-size: .84rem; min-height: 2.4em; }
+  label.title, textarea, #approve { display: block; width: 100%; }
+  textarea { padding: 7px; resize: vertical; }
+  #approve { margin-top: 12px; }
+  #status { font-size: .9rem; min-height: 1.3em; }
+  @media(max-width: 760px) {
+    main { padding-top: 15px; }
+    .layout { grid-template-columns: 1fr; }
+    #count { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Annoter les contours</h1>
+  <p>Choisis un contour de départ ou dessine le tien, puis valide la photo quand le bord te convient.</p>
+  <nav class="bar" aria-label="Captures">
+    <button id="prev" type="button">← Précédente</button>
+    <select id="capture" aria-label="Capture à annoter"></select>
+    <button id="next" type="button">Suivante →</button>
+    <span id="count" aria-live="polite"></span>
+    <button id="restore" type="button">Reprendre un export</button>
+    <input id="import" type="file" accept=".json,application/json" hidden>
+    <button id="export" type="button">Exporter les masques validés</button>
+  </nav>
+  <div class="layout">
+    <div class="stage">
+      <div class="board" id="board">
+        <img id="photo" alt="Photo recadrée">
+        <canvas id="overlay" aria-label="Zone de dessin du contour"></canvas>
+      </div>
+    </div>
+    <aside>
+      <fieldset>
+        <legend>Contour de départ</legend>
+        <div class="buttons">
+          <button type="button" id="opencv">OpenCV</button>
+          <button type="button" id="sam">SAM 2.1</button>
+          <button type="button" id="clear">Vider</button>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Outils</legend>
+        <div class="buttons">
+          <button type="button" data-tool="trace" aria-pressed="true">Tracer</button>
+          <button type="button" data-tool="add" aria-pressed="false">Ajouter</button>
+          <button type="button" data-tool="erase" aria-pressed="false">Gommer</button>
+        </div>
+        <p id="hint" class="hint">Dessine le tour du grain en un seul geste. Le tracé se referme au relâchement.</p>
+        <label class="range">Taille du pinceau <input id="size" type="range" min="2" max="50" value="12" disabled></label>
+        <label class="range">Opacité du masque <input id="opacity" type="range" min="0" max="75" value="29"></label>
+        <div class="buttons">
+          <button type="button" id="undo">Annuler</button>
+          <button type="button" id="zoom" aria-pressed="false">Agrandir</button>
+        </div>
+      </fieldset>
+      <label class="title" for="note">Note (facultative)</label>
+      <textarea id="note" rows="2"></textarea>
+      <button id="approve" class="primary" type="button">Valider ce masque</button>
+      <p id="status" role="status"></p>
+    </aside>
+  </div>
+</main>
+<script>
+"use strict";
+/* DATA */
+const el = id => document.getElementById(id);
+const canvas = el("overlay"), view = canvas.getContext("2d");
+const layer = document.createElement("canvas"), ink = layer.getContext("2d");
+const key = "grainbeaute-annotations-v1-" + dataset.dataset;
+const captureSelect = el("capture");
+const toolButtons = [...document.querySelectorAll("[data-tool]")];
+const maskPattern = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+let records = {}, index = 0, field, history = [], tool = "trace", gesture, busy = false;
+let info = "", storageBlocked = false;
+
+try {
+  const saved = JSON.parse(localStorage.getItem(key) || "null");
+  if (saved?.records) records = saved.records;
+  if (Number.isInteger(saved?.index)) index = Math.max(0, Math.min(dataset.captures.length - 1, saved.index));
+} catch { storageBlocked = true; }
+
+const current = () => dataset.captures[index];
+const record = () => records[current().id] ??= { mask: null, approved: false, note: "", source: "manual" };
+
+function persist() {
+  try { localStorage.setItem(key, JSON.stringify({ records, index })); }
+  catch { storageBlocked = true; }
+}
+
+function maskImage(src) {
+  if (!src) return Promise.resolve(null);
+  const img = new Image();
+  img.src = src;
+  return img.decode().then(() => img);
+}
+
+function render() {
+  view.clearRect(0, 0, canvas.width, canvas.height);
+  view.globalAlpha = Number(el("opacity").value) / 100;
+  view.drawImage(layer, 0, 0);
+  view.globalCompositeOperation = "source-in";
+  view.globalAlpha = 1;
+  view.fillStyle = "#43f3b4";
+  view.fillRect(0, 0, canvas.width, canvas.height);
+  view.globalCompositeOperation = "source-over";
+  if (gesture?.tool !== "trace" || gesture.points.length < 2) return;
+  const [first, ...rest] = gesture.points;
+  view.beginPath();
+  view.moveTo(...first);
+  rest.forEach(point => view.lineTo(...point));
+  view.lineWidth = 2.5;
+  view.lineJoin = "round";
+  view.strokeStyle = "#82ffd8";
+  view.stroke();
+}
+
+function clipMask() {
+  ink.globalCompositeOperation = "destination-in";
+  ink.drawImage(field, 0, 0);
+  ink.globalCompositeOperation = "source-over";
+}
+
+function refresh() {
+  const count = dataset.captures.filter(item => records[item.id]?.approved).length;
+  el("count").textContent = count + " / " + dataset.captures.length + " validées";
+  el("export").disabled = busy || !count;
+  el("approve").disabled = busy || !record().mask || record().approved;
+  el("approve").textContent = record().approved ? "Masque validé ✓" : "Valider ce masque";
+  el("prev").disabled = busy || index === 0;
+  el("next").disabled = busy || index === dataset.captures.length - 1;
+  captureSelect.disabled = busy;
+  el("opencv").disabled = busy || !current().proposals.opencv;
+  el("sam").disabled = busy || !current().proposals.sam;
+  el("clear").disabled = busy || !record().mask;
+  el("undo").disabled = busy || !history.length;
+  el("note").disabled = busy;
+  el("restore").disabled = busy;
+  el("status").textContent = [info, storageBlocked ? "Sauvegarde automatique indisponible. Exporte tes masques." : ""].filter(Boolean).join(" ");
+  dataset.captures.forEach((row, i) => {
+    captureSelect.options[i].textContent = "Capture " + row.id + (records[row.id]?.approved ? " ✓" : "");
+  });
+}
+
+async function show(next) {
+  if (busy || gesture || next < 0 || next >= dataset.captures.length) return;
+  busy = true;
+  index = next;
+  history = [];
+  info = "";
+  refresh();
+  try {
+    const row = current();
+    captureSelect.selectedIndex = index;
+    el("photo").src = row.image;
+    el("board").style.aspectRatio = row.width + " / " + row.height;
+    canvas.width = layer.width = row.width;
+    canvas.height = layer.height = row.height;
+    const [bounds, mask] = await Promise.all([maskImage(row.field), maskImage(record().mask)]);
+    field = bounds;
+    if (mask) ink.drawImage(mask, 0, 0);
+    el("note").value = record().note;
+    render();
+    persist();
+  } catch {
+    field = null;
+    info = "Impossible de charger le masque de cette photo.";
+  } finally { busy = false; refresh(); }
+}
+
+function remember() {
+  const { mask, approved, source } = record();
+  history.push({ mask, approved, source });
+  if (history.length > 25) history.shift();
+}
+
+function changed(source) {
+  clipMask();
+  const pixels = ink.getImageData(0, 0, layer.width, layer.height).data;
+  const visible = pixels.some((value, i) => i % 4 === 3 && value >= 128);
+  Object.assign(record(), { mask: visible ? layer.toDataURL("image/png") : null, approved: false, source });
+  info = "";
+  persist();
+  render();
+  refresh();
+}
+
+async function replace(src, source, previous = null) {
+  if (busy || gesture || !field) return;
+  busy = true;
+  refresh();
+  try {
+    const img = await maskImage(src);
+    if (!previous) remember();
+    ink.clearRect(0, 0, layer.width, layer.height);
+    if (img) ink.drawImage(img, 0, 0);
+    changed(source);
+    if (previous) { Object.assign(record(), previous); persist(); }
+  } catch { info = "Impossible d’afficher le contour."; }
+  finally { busy = false; refresh(); }
+}
+
+function position(event) {
+  const rect = canvas.getBoundingClientRect();
+  return [
+    Math.min(canvas.width - 1, Math.max(0, (event.clientX - rect.left) * canvas.width / rect.width)),
+    Math.min(canvas.height - 1, Math.max(0, (event.clientY - rect.top) * canvas.height / rect.height)),
+  ];
+}
+
+function brush(from, to) {
+  const size = Number(el("size").value);
+  ink.globalCompositeOperation = gesture.tool === "erase" ? "destination-out" : "source-over";
+  ink.fillStyle = ink.strokeStyle = "white";
+  ink.lineWidth = size;
+  ink.lineCap = "round";
+  ink.beginPath();
+  if (from === to) {
+    ink.arc(...to, size / 2, 0, Math.PI * 2);
+    ink.fill();
+  } else {
+    ink.moveTo(...from);
+    ink.lineTo(...to);
+    ink.stroke();
+  }
+  ink.globalCompositeOperation = "source-over";
+}
+
+canvas.addEventListener("pointerdown", event => {
+  if (busy || gesture || !field || event.button !== 0) return;
+  canvas.setPointerCapture(event.pointerId);
+  const point = position(event);
+  gesture = { id: event.pointerId, tool, points: [point], last: point };
+  if (tool !== "trace") {
+    remember();
+    brush(point, point);
+    render();
+  }
+});
+canvas.addEventListener("pointermove", event => {
+  if (event.pointerId !== gesture?.id) return;
+  const point = position(event);
+  if (gesture.tool === "trace") gesture.points.push(point);
+  else brush(gesture.last, point);
+  gesture.last = point;
+  render();
+});
+function finishGesture(event, cancelled) {
+  if (event.pointerId !== gesture?.id) return;
+  const action = gesture;
+  gesture = null;
+  if (action.tool === "trace") {
+    if (cancelled || action.points.length < 3) { render(); return; }
+    remember();
+    ink.clearRect(0, 0, layer.width, layer.height);
+    const [first, ...rest] = action.points;
+    ink.beginPath();
+    ink.moveTo(...first);
+    rest.forEach(point => ink.lineTo(...point));
+    ink.closePath();
+    ink.fillStyle = "white";
+    ink.fill();
+    changed("manual");
+  } else {
+    changed(record().source + (record().source.endsWith("-edited") || record().source === "manual" ? "" : "-edited"));
+  }
+}
+canvas.addEventListener("pointerup", event => finishGesture(event, false));
+canvas.addEventListener("pointercancel", event => finishGesture(event, true));
+
+for (const row of dataset.captures) captureSelect.add(new Option("Capture " + row.id, row.id));
+captureSelect.onchange = () => show(captureSelect.selectedIndex);
+el("prev").onclick = () => show(index - 1);
+el("next").onclick = () => show(index + 1);
+for (const name of ["opencv", "sam"]) el(name).onclick = () => replace(current().proposals[name], name);
+el("clear").onclick = () => replace(null, "manual");
+el("undo").onclick = () => {
+  if (busy || gesture || !history.length) return;
+  const previous = history.pop();
+  replace(previous.mask, previous.source, previous);
+};
+el("opacity").oninput = render;
+el("zoom").onclick = () => {
+  const zoomed = el("board").classList.toggle("large");
+  el("zoom").setAttribute("aria-pressed", zoomed);
+  el("zoom").textContent = zoomed ? "Réduire" : "Agrandir";
+};
+const hints = {
+  trace: "Dessine le tour du grain en un seul geste. Le tracé se referme au relâchement.",
+  add: "Peins les parties du grain que tu veux ajouter.",
+  erase: "Passe la gomme sur les parties à retirer.",
+};
+for (const button of toolButtons) button.onclick = () => {
+  tool = button.dataset.tool;
+  for (const candidate of toolButtons) candidate.setAttribute("aria-pressed", candidate === button);
+  el("size").disabled = tool === "trace";
+  el("hint").textContent = hints[tool];
+};
+el("note").oninput = () => { record().note = el("note").value; persist(); };
+el("approve").onclick = () => {
+  if (busy || gesture || !record().mask) return;
+  record().approved = true;
+  info = "Masque ajouté à l’export.";
+  persist();
+  refresh();
+};
+el("export").onclick = () => {
+  if (busy || gesture) return;
+  const masks = dataset.captures.filter(row => records[row.id]?.approved)
+    .map(row => ({ capture: row.id, grain: row.grain, width: row.width, height: row.height,
+      mask: records[row.id].mask, note: records[row.id].note, source: records[row.id].source }));
+  const blob = new Blob([JSON.stringify({ version: 1, dataset: dataset.dataset, masks }, null, 2)],
+    { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "masques-grains-valides.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+el("restore").onclick = () => el("import").click();
+el("import").onchange = async event => {
+  const file = event.target.files[0];
+  if (!file || busy || gesture) return;
+  busy = true;
+  refresh();
+  try {
+    const content = JSON.parse(await file.text());
+    if (content.version !== 1 || content.dataset !== dataset.dataset || !Array.isArray(content.masks)) throw Error();
+    const imported = {};
+    for (const item of content.masks) {
+      const row = dataset.captures.find(row => row.id === item.capture);
+      if (!row || item.grain !== row.grain || typeof item.note !== "string" ||
+          typeof item.source !== "string" || typeof item.mask !== "string" || !maskPattern.test(item.mask)) throw Error();
+      const mask = await maskImage(item.mask);
+      if (mask.width !== row.width || mask.height !== row.height) throw Error();
+      if (!records[row.id]?.mask) imported[row.id] = { mask: item.mask, approved: true, source: item.source, note: item.note };
+    }
+    Object.assign(records, imported);
+    busy = false;
+    await show(index);
+    info = Object.keys(imported).length + " masque(s) repris.";
+  } catch { info = "Ce fichier ne correspond pas à cette série de photos."; }
+  finally { busy = false; event.target.value = ""; refresh(); }
+};
+show(index);
+</script>
+</body>
+</html>

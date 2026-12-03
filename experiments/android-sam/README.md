@@ -21,6 +21,21 @@ bouton « Exporter le ZIP » permet de les récupérer pour les prochains tests.
 L’archive reste disponible après une désinstallation si elle est exportée
 vers un emplacement indépendant de l’appli.
 
+## Essayer le repérage U-Net sur une photo
+
+Pour installer les poids courants dans `sam-lab`, depuis la racine du dépôt.
+
+```powershell
+Copy-Item experiments/deep-learning/results/unet-adapte-v2/unet-adapte-v2.onnx experiments/android-sam/src/main/assets/unet-adapte.onnx
+```
+
+Après validation d’une photo prise au dermatoscope, choisissez
+**Repérer avec U-Net**. Le labo affiche un point et le contour orange
+sur le recadrage. La case **U-Net (orange)** contrôle sa visibilité.
+Les chronos indiquent les durées du repérage et de l’inférence ONNX.
+La moyenne porte sur les essais de la photo ouverte. Le premier chargement du modèle est
+chronométré à part. **Calculer SAM** utilise ensuite le point affiché.
+
 ## Construire
 
 Depuis la racine du dépôt sous PowerShell, avec Android SDK et Java configurés.

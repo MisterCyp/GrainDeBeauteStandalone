@@ -15,6 +15,8 @@
   .grow { flex: 1; }
   .images { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
   .images.large { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .images.unet-models:not(.large) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  [hidden] { display: none !important; }
   figure { background: #1d2730; padding: 8px; border-radius: 12px; }
   figure img { width: 100%; aspect-ratio: 1; object-fit: contain; display: block; background: #10161b; border-radius: 7px; }
   figcaption { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 3px 4px; }
@@ -26,7 +28,7 @@
   textarea { width: 100%; resize: vertical; }
   .muted, .area { color: #bbcbd5; }
   #label-position { font-weight: 640; }
-  @media (max-width: 760px) { .images { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 760px) { .images, .images.unet-models:not(.large) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 380px) { main { width: calc(100% - 20px); } .images { gap: 8px; } }
 </style>
 </head>
@@ -42,8 +44,9 @@
   </div>
   <div id="images" class="images">
     <figure><img id="photo" alt="Photo sans contour"><figcaption>Photo</figcaption></figure>
-    <figure><img id="reference" alt="OpenCV avant modification"><figcaption>OpenCV actuel <span id="reference-area" class="area"></span></figcaption></figure>
-    <figure><img id="candidate" alt="Variante OpenCV proposée"><figcaption>Variante OpenCV <span id="candidate-area" class="area"></span></figcaption></figure>
+    <figure><img id="reference" alt="Contour de référence"><figcaption><span id="reference-label">OpenCV actuel</span> <span id="reference-area" class="area"></span></figcaption></figure>
+    <figure><img id="candidate" alt="Contour de la variante proposée"><figcaption><span id="candidate-label">Variante OpenCV</span> <span id="candidate-area" class="area"></span></figcaption></figure>
+    <figure hidden><img id="adapted" alt="Contour du U-Net adapté"><figcaption>U-Net adapté</figcaption></figure>
     <figure><img id="sam" alt="Contour SAM 2.1 et point utilisé"><figcaption>SAM 2.1 <span id="sam-area" class="area"></span></figcaption></figure>
   </div>
   <div class="review">
@@ -53,6 +56,7 @@
         <option value="reference">OpenCV actuel</option>
         <option value="candidate">La variante OpenCV</option>
         <option value="sam">SAM 2.1</option>
+        <option value="adapted" hidden disabled>U-Net adapté</option>
         <option value="equal">Plusieurs se valent</option>
         <option value="none">Aucun contour ne convient</option>
         <option value="uncertain">Difficile à juger</option>
@@ -71,14 +75,27 @@
 <script src="review-data.js"></script>
 <script>
 (() => {
-  const { id, captures } = window.reviewData;
+  const { id, captures, comparison } = window.reviewData;
   const key = "grainbeaute-review-" + id;
   const elements = name => document.getElementById(name);
   const capture = elements("capture");
   const choice = elements("choice");
   const note = elements("note");
   const status = elements("status");
-  const validChoices = new Set(Array.from(choice.options, option => option.value));
+  const unet = comparison === "unet";
+  const models = unet ? ["reference", "candidate", "adapted", "sam"] : ["reference", "candidate", "sam"];
+  if (unet) {
+    elements("images").classList.add("unet-models");
+    elements("reference-label").textContent = "Ton masque validé";
+    elements("candidate-label").textContent = "U-Net préentraîné";
+    elements("adapted").closest("figure").hidden = false;
+  }
+  for (const option of choice.options) {
+    if (option.value === "adapted") option.hidden = option.disabled = !unet;
+    if (unet && option.value === "reference") option.hidden = option.disabled = true;
+    if (unet && option.value === "candidate") option.text = "U-Net préentraîné";
+  }
+  const validChoices = new Set(Array.from(choice.options).filter(option => !option.disabled).map(option => option.value));
   const format = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 });
   let state = { index: 0, reviews: {} };
   try {
@@ -105,17 +122,19 @@
     const row = captures[state.index];
     const evaluation = state.reviews[row.capture];
     capture.selectedIndex = state.index;
-    ["photo", "reference", "candidate", "sam"].forEach(name => { elements(name).src = row[name]; });
-    ["reference", "candidate", "sam"].forEach(name => {
-      const value = row[name + "Area"];
-      const target = elements(name + "-area");
-      target.textContent = value == null ? (name === "sam" && row.samError ? row.samError : "Contour absent") : format.format(value) + " mm²";
-    });
+    ["photo", ...models].forEach(name => { elements(name).src = row[name]; });
+    if (!unet) {
+      models.forEach(name => {
+        const value = row[name + "Area"];
+        const target = elements(name + "-area");
+        target.textContent = value == null ? (row[name + "Error"] || "Contour absent") : format.format(value) + " mm²";
+      });
+    }
     choice.value = evaluation?.choice ?? "";
     note.value = evaluation?.note ?? "";
     elements("previous").disabled = state.index === 0;
     elements("next").disabled = state.index === captures.length - 1;
-    elements("label-position").textContent = (state.index + 1) + " / " + captures.length;
+    elements("label-position").textContent = (state.index + 1) + " / " + captures.length + (row.split ? " · " + row.split : "");
     refreshCounts();
   }
 
@@ -149,11 +168,13 @@
   note.addEventListener("input", save);
   elements("export").onclick = () => {
     const reviews = captures.map(row => state.reviews[row.capture]).filter(row => row?.choice || row?.note?.trim());
-    const blob = new Blob([JSON.stringify({ dataset: id, reviews }, null, 2)], { type: "application/json" });
+    const report = { dataset: id, reviews };
+    if (unet) report.models = { candidate: "U-Net préentraîné", adapted: "U-Net adapté", sam: "SAM 2.1" };
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "avis-detourage.json";
+    link.download = unet ? "avis-unet.json" : "avis-detourage.json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };

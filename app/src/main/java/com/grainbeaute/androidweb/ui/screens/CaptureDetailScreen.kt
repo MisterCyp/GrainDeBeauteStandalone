@@ -413,6 +413,7 @@ fun CapturePageContent(
                             Spacer(modifier = Modifier.height(8.dp))
                             val method = when (res.methodUsed) {
                                 "SAM" -> "SAM 2.1"
+                                "EFFICIENT_SAM" -> "EfficientSAM-Ti"
                                 "HYST" -> "OpenCV · hystérésis"
                                 "FIXE" -> "OpenCV · seuil fixe"
                                 else -> res.methodUsed

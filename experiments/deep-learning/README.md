@@ -1,4 +1,9 @@
-# Essai de segmentation du grain avec SAM 2.1 Tiny
+# Labo de segmentation du grain
+
+Les modèles utilisés sont SAM 2.1 Hiera Tiny et le U-Net adapté.
+Le rapport courant et les poids locaux du U-Net se trouvent dans
+`results/unet-adapte-v2/`. Le checkpoint `initial.pth` sert de base
+pour les adaptations suivantes.
 
 L'expérience utilise les crops du dermatoscope dans `tests/images`. Chaque
 crop est apparié à sa vue OpenCV d'après les pixels communs. SAM reçoit le
@@ -80,3 +85,45 @@ utilisé par SAM est repéré en jaune.
 Ouvrez `revue-detourages.html` dans le navigateur. Les avis peuvent être
 exportés ou repris à partir d'un JSON. La variante reste dans le dossier
 d'expérience en attendant cette revue.
+
+## Dessiner les masques de référence
+
+```powershell
+.\.venv\Scripts\python.exe prepare_annotations.py ../../tests/grainbeaute_backup_20261203_1447.zip results/annotations/annoter.html
+```
+
+Ouvrez `annoter.html` dans le navigateur. Les boutons OpenCV et SAM 2.1
+chargent un masque de départ. Le tracé se ferme au relâchement et remplace
+le masque courant. Ajouter et Gommer retouchent ce masque au pinceau.
+Validez chaque masque terminé et exportez les masques validés en JSON.
+L’export contient des PNG à la résolution de chaque recadrage avec le
+masque dans le canal alpha et l’identifiant du grain pour séparer les
+grains d’entraînement et de test.
+
+## Préentraîner et adapter le petit U-Net
+
+Utilisez le fichier `isic2016_128.npz` de
+[MedSegBench](https://zenodo.org/records/13358372), avec son MD5
+`4fcee7c35a990f25f2c82ad3ed2f4f54`. L’expérience utilise PyTorch CPU
+et ONNX Runtime. Depuis ce dossier, avec l’export JSON de l’éditeur
+correspondant à la revue.
+
+```powershell
+.\.venv\Scripts\python.exe train_unet.py .cache/isic2016_128.npz results/annotations/annoter.html masques-grains-valides.json results/unet-adapte --holdout 2 5 7
+```
+
+Le modèle utilise les images d’entraînement publiques pour le préentraînement
+et leur partition de validation pour choisir les poids. L’adaptation utilise
+les annotations locales des grains d’entraînement. Les grains de test sont
+réservés aux comparaisons du rapport final. Les deux exports ONNX prennent
+une image RGB de 192 × 192 sans point et produisent des logits par pixel.
+`mesures.csv` indique le Dice par photo et le temps de préparation,
+d’inférence et de remise à la taille du recadrage sur le PC.
+
+## Revoir uniquement le U-Net courant
+
+```powershell
+.\.venv\Scripts\python.exe review_unet_only.py <sauvegarde.zip> results/unet-adapte-v2/revue-unet.html
+```
+
+La revue utilise par défaut le modèle embarqué dans SAM Lab.

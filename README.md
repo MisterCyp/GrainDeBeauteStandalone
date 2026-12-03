@@ -31,6 +31,9 @@ Pour inclure SAM dans un build local, téléchargez les deux poids ONNX vérifi�
 avant de lancer Gradle ou Android Studio. Les poids sont embarqués dans l'APK
 et l'analyse se fait sur le téléphone, hors ligne.
 
+Pour signer une version locale, les propriétés `MYAPP_RELEASE_*` peuvent
+être placées dans le fichier ignoré `signing.properties` à la racine.
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File app/download-sam-model.ps1
 ```

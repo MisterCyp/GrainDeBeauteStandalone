@@ -56,6 +56,7 @@ internal class SamEngine(
     }
 
     data class EncodingTimes(val loadMs: Long, val firstImageMs: Long, val nextImageMs: Long)
+    data class PredictionTimes(val modelLoadMs: Long, val encodeMs: Long?, val decodeMs: Long)
 
     /** Mesure l’encodeur isolément sur deux exécutions, sans le cache d’image ni le décodeur. */
     fun measureEncoding(bitmap: Bitmap): EncodingTimes {
@@ -71,30 +72,51 @@ internal class SamEngine(
 
     private fun encode(bitmap: Bitmap): OrtSession.Result {
         val input = Bitmap.createScaledBitmap(bitmap, INPUT, INPUT, true)
-        val pixels = IntArray(INPUT * INPUT)
-        input.getPixels(pixels, 0, INPUT, 0, 0, INPUT, INPUT)
+        val width = input.width
+        val height = input.height
+        val pixels = IntArray(width * height)
+        input.getPixels(pixels, 0, width, 0, 0, width, height)
         if (input !== bitmap) input.recycle()
         val channels = FloatArray(pixels.size * 3)
         for (i in pixels.indices) {
             val pixel = pixels[i]
-            channels[i] = (((pixel ushr 16) and 255) / 255f - 0.485f) / 0.229f
-            channels[i + pixels.size] = (((pixel ushr 8) and 255) / 255f - 0.456f) / 0.224f
-            channels[i + pixels.size * 2] = ((pixel and 255) / 255f - 0.406f) / 0.225f
+            val r = ((pixel ushr 16) and 255) / 255f
+            val g = ((pixel ushr 8) and 255) / 255f
+            val b = (pixel and 255) / 255f
+            channels[i] = (r - 0.485f) / 0.229f
+            channels[i + pixels.size] = (g - 0.456f) / 0.224f
+            channels[i + pixels.size * 2] = (b - 0.406f) / 0.225f
         }
         val active = encoder ?: session("encoder.onnx").also { encoder = it }
         return OnnxTensor.createTensor(
-            environment, FloatBuffer.wrap(channels), longArrayOf(1, 3, INPUT.toLong(), INPUT.toLong())
+            environment, FloatBuffer.wrap(channels), longArrayOf(1, 3, height.toLong(), width.toLong())
         ).use { active.run(mapOf("image" to it)) }
     }
 
-    fun predict(key: String, bitmap: Bitmap, point: PointF, destination: File) {
+    fun predict(key: String, bitmap: Bitmap, point: PointF, destination: File): PredictionTimes {
+        var modelLoadMs = 0L
+        var encodeMs: Long? = null
         if (key != imageKey) {
             releaseImage()
+            if (encoder == null) {
+                val beforeLoad = SystemClock.elapsedRealtime()
+                encoder = session("encoder.onnx")
+                modelLoadMs += SystemClock.elapsedRealtime() - beforeLoad
+            }
+            val beforeEncode = SystemClock.elapsedRealtime()
             features = encode(bitmap)
+            encodeMs = SystemClock.elapsedRealtime() - beforeEncode
             imageKey = key
         }
-        val active = decoder ?: session("decoder.onnx").also { decoder = it }
+        val active = decoder ?: run {
+            val beforeLoad = SystemClock.elapsedRealtime()
+            session("decoder.onnx").also {
+                decoder = it
+                modelLoadMs += SystemClock.elapsedRealtime() - beforeLoad
+            }
+        }
         val embedding = checkNotNull(features)
+        val beforeDecode = SystemClock.elapsedRealtime()
         val coords = floatArrayOf(point.x * INPUT / bitmap.width, point.y * INPUT / bitmap.height)
         OnnxTensor.createTensor(environment, FloatBuffer.wrap(coords), longArrayOf(1, 1, 2)).use { coordinates ->
             OnnxTensor.createTensor(environment, LongBuffer.wrap(longArrayOf(1)), longArrayOf(1, 1)).use { labels ->
@@ -105,15 +127,22 @@ internal class SamEngine(
                     val scores = (output.get("iou").get() as OnnxTensor).floatBuffer
                     val index = (1..3).maxBy { scores.get(it) }
                     val values = (output.get("mask_logits").get() as OnnxTensor).floatBuffer
-                    val offset = index * GRID * GRID
-                    values.position(offset)
-                    values.limit(offset + GRID * GRID)
-                    val buffer = ByteBuffer.allocate(GRID * GRID * Float.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
-                    buffer.asFloatBuffer().put(values)
-                    destination.writeBytes(buffer.array())
+                    writeLogits(values, index, destination)
                 }
             }
         }
+        return PredictionTimes(modelLoadMs, encodeMs, SystemClock.elapsedRealtime() - beforeDecode)
+    }
+
+    private fun writeLogits(values: FloatBuffer, index: Int, destination: File) {
+        val maskSize = GRID * GRID
+        val buffer = ByteBuffer.allocate(maskSize * Float.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        val offset = index * maskSize
+        val mask = values.duplicate()
+        mask.limit(offset + maskSize)
+        mask.position(offset)
+        buffer.asFloatBuffer().put(mask)
+        destination.writeBytes(buffer.array())
     }
 
     fun releaseImage(key: String? = null) {

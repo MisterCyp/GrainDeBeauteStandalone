@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revue du U-Net</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #10181c; color: #eef5f3; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; }
+  main { width: min(940px, calc(100% - 28px)); margin: 24px auto; }
+  h1 { margin: 0 0 14px; font-size: clamp(24px, 4vw, 36px); }
+  .bar, .layers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 12px 0; }
+  button, select { font: inherit; color: inherit; background: #202f35; border: 1px solid #42575e; border-radius: 7px; padding: 8px; }
+  button:enabled { cursor: pointer; }
+  button:disabled { opacity: .46; }
+  label { display: inline-flex; gap: 5px; align-items: center; }
+  .orange { color: #ff8f31; }
+  .yellow { color: #ffeb52; }
+  #position, #status { color: #b6c6c7; }
+  #status { margin: 8px 0; }
+  .stage { position: relative; width: min(100%, 680px); background: #101010; }
+  .stage.large { width: 100%; }
+  #photo { display: block; width: 100%; }
+  #outline { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #point { position: absolute; width: 12px; height: 12px; border: 2px solid #121212;
+    background: #ffeb52; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Revue des contours U-Net</h1>
+  <nav class="bar" aria-label="Captures">
+    <button id="prev" type="button">← Précédente</button>
+    <select id="capture" aria-label="Capture à examiner"></select>
+    <button id="next" type="button">Suivante →</button>
+    <span id="position" aria-live="polite"></span>
+    <button id="zoom" type="button" aria-pressed="false">Agrandir</button>
+  </nav>
+  <div class="layers">
+    <label class="orange"><input id="show-outline" type="checkbox" checked> Contour U-Net</label>
+    <label class="yellow"><input id="show-point" type="checkbox" checked> Point U-Net</label>
+  </div>
+  <div class="stage" id="stage">
+    <img id="photo" alt="Photo analysée">
+    <img id="outline" alt="Contour orange calculé par le U-Net">
+    <span id="point" role="img" aria-label="Point de centrage calculé par le U-Net"></span>
+  </div>
+  <p id="status" role="status"></p>
+</main>
+<script>
+"use strict";
+/* DATA */
+const el = id => document.getElementById(id);
+let index = 0;
+const select = el("capture");
+for (const row of captures) select.add(new Option("Capture " + row.capture, row.capture));
+
+function showLayers() {
+  const row = captures[index];
+  el("outline").hidden = !row.outline || !el("show-outline").checked;
+  el("point").hidden = !row.point || !el("show-point").checked;
+}
+
+function show(next) {
+  if (next < 0 || next >= captures.length) return;
+  index = next;
+  const row = captures[index];
+  select.selectedIndex = index;
+  el("stage").style.aspectRatio = row.width + " / " + row.height;
+  el("photo").src = row.photo;
+  if (row.outline) el("outline").src = row.outline;
+  else el("outline").removeAttribute("src");
+  if (row.point) {
+    el("point").style.left = row.point[0] * 100 + "%";
+    el("point").style.top = row.point[1] * 100 + "%";
+  }
+  showLayers();
+  el("status").textContent = [
+    row.crop ? "" : "Embout non détecté. Le U-Net a reçu la photo entière.",
+    row.point ? "" : "Aucun contour ni point proposé."
+  ].filter(Boolean).join(" ");
+  el("prev").disabled = index === 0;
+  el("next").disabled = index === captures.length - 1;
+  el("position").textContent = (index + 1) + " / " + captures.length;
+}
+
+el("prev").onclick = () => show(index - 1);
+el("next").onclick = () => show(index + 1);
+select.onchange = () => show(select.selectedIndex);
+el("show-outline").onchange = showLayers;
+el("show-point").onchange = showLayers;
+el("zoom").onclick = event => {
+  const enlarged = el("stage").classList.toggle("large");
+  event.currentTarget.setAttribute("aria-pressed", enlarged);
+  event.currentTarget.textContent = enlarged ? "Réduire" : "Agrandir";
+};
+show(0);
+</script>
+</body>
+</html>

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +7,14 @@ plugins {
     id("com.chaquo.python")
     id("com.google.devtools.ksp")
 }
+
+val localSigning = Properties().apply {
+    val file = rootProject.layout.projectDirectory.file("signing.properties")
+    providers.fileContents(file).asText.orNull?.reader()?.use { load(it) }
+}
+
+fun signingProperty(name: String): String? =
+    providers.gradleProperty(name).orNull ?: localSigning.getProperty(name)
 
 android {
     namespace = "com.grainbeaute.androidweb"
@@ -29,10 +39,10 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file(project.findProperty("MYAPP_RELEASE_STORE_FILE") ?: "my-release-key.jks")
-            storePassword = project.findProperty("MYAPP_RELEASE_STORE_PASSWORD") as String?
-            keyAlias = project.findProperty("MYAPP_RELEASE_KEY_ALIAS") as String?
-            keyPassword = project.findProperty("MYAPP_RELEASE_KEY_PASSWORD") as String?
+            storeFile = file(signingProperty("MYAPP_RELEASE_STORE_FILE") ?: "my-release-key.jks")
+            storePassword = signingProperty("MYAPP_RELEASE_STORE_PASSWORD")
+            keyAlias = signingProperty("MYAPP_RELEASE_KEY_ALIAS")
+            keyPassword = signingProperty("MYAPP_RELEASE_KEY_PASSWORD")
         }
     }
 

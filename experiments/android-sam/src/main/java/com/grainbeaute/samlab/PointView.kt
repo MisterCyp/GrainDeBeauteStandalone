@@ -15,8 +15,10 @@ import android.view.View
 internal class PointView(context: Context, private val photo: Bitmap, private val onPoint: (PointF) -> Unit) : View(context) {
     var mask: Bitmap? = null
     var outline: Bitmap? = null
+    var unetOutline: Bitmap? = null
     var showMask = true
     var showOutline = true
+    var showUnetOutline = true
     var point: PointF? = null
     private var moving = false
     private val frame = RectF()
@@ -35,6 +37,7 @@ internal class PointView(context: Context, private val photo: Bitmap, private va
         canvas.drawBitmap(photo, null, frame, imagePaint)
         if (showMask && !moving) mask?.let { canvas.drawBitmap(it, null, frame, maskPaint) }
         if (showOutline) outline?.let { canvas.drawBitmap(it, null, frame, imagePaint) }
+        if (showUnetOutline) unetOutline?.let { canvas.drawBitmap(it, null, frame, imagePaint) }
         point?.let {
             val x = frame.left + it.x * scale
             val y = frame.top + it.y * scale

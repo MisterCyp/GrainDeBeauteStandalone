@@ -37,12 +37,14 @@ import org.json.JSONObject
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class LabActivity : ComponentActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var store: CaptureStore
     private var engine: SamEngine? = null
+    private var locator: UnetLocator? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private var cameraRequest = 0
     private var busy = false
@@ -81,7 +83,10 @@ class LabActivity : ComponentActivity() {
     override fun onDestroy() {
         discardPending()
         stopCamera()
-        worker.execute { engine?.close() }
+        worker.execute {
+            runCatching { engine?.close() }
+            locator?.close()
+        }
         worker.shutdown()
         super.onDestroy()
     }
@@ -259,7 +264,7 @@ class LabActivity : ComponentActivity() {
     )
 
     private fun openCapture(folder: File) {
-        showPage("editor", "Détourage du grain", "Déplacez le point jaune pour recalculer le masque SAM.")
+        showPage("editor", "Détourage du grain", "Repérez le grain avec U-Net, puis lancez SAM avec le point affiché.")
         layout.addView(status)
         work("Préparation du crop…", {
             val info = store.prepare(folder)
@@ -278,6 +283,47 @@ class LabActivity : ComponentActivity() {
         val suggestion = automatic ?: center
         lateinit var editor: PointView
         var origin = data.last?.optString("point") ?: if (automatic == null) "centre" else "opencv"
+        val timing = label("", 13).apply { visibility = View.GONE }
+        val unetLayer = CheckBox(this).apply {
+            text = "U-Net (orange)"
+            textSize = 13f
+            isChecked = true
+            isEnabled = false
+            setOnCheckedChangeListener { _, visible -> editor.showUnetOutline = visible; editor.invalidate() }
+        }
+        var unetTotal = 0.0
+        var unetCount = 0
+
+        fun locate() {
+            editor.isEnabled = false
+            work("U-Net repère le grain…", {
+                val start = SystemClock.elapsedRealtimeNanos()
+                val needsLoad = locator == null
+                val model = locator ?: UnetLocator(applicationContext).also { locator = it }
+                val loadingMs = if (needsLoad) UnetLocator.elapsedMs(start) else null
+                model.locate(crop) to loadingMs
+            }, onDone = { editor.isEnabled = true }) { (result, loadingMs) ->
+                unetTotal += result.totalMs
+                unetCount++
+                timing.text = String.format(Locale.FRANCE, "U-Net %.1f ms · ONNX %.1f ms · moy. %.1f ms (%d)",
+                    result.totalMs, result.inferenceMs, unetTotal / unetCount, unetCount)
+                timing.visibility = View.VISIBLE
+                editor.unetOutline = result.outline
+                unetLayer.isEnabled = result.outline != null
+                editor.invalidate()
+                val startup = if (loadingMs == null) "" else String.format(Locale.FRANCE, " · Chargement %.0f ms", loadingMs)
+                if (result.point == null) {
+                    status.text = "U-Net n’a pas proposé de point.$startup"
+                } else {
+                    origin = "U-Net"
+                    editor.point = result.point
+                    editor.mask = null
+                    editor.invalidate()
+                    status.text = "Point et contour U-Net calculés.$startup"
+                }
+            }
+        }
+
         fun run(point: PointF, source: String) {
             origin = source
             editor.point = point
@@ -310,23 +356,33 @@ class LabActivity : ComponentActivity() {
         val layers = LinearLayout(this).apply {
             addView(CheckBox(this@LabActivity).apply {
                 text = "OpenCV (vert)"
+                textSize = 13f
                 isEnabled = data.outline != null
                 isChecked = isEnabled
                 setOnCheckedChangeListener { _, visible -> editor.showOutline = visible; editor.invalidate() }
             })
             addView(CheckBox(this@LabActivity).apply {
                 text = "SAM (cyan)"
+                textSize = 13f
                 isChecked = true
                 setOnCheckedChangeListener { _, visible -> editor.showMask = visible; editor.invalidate() }
             })
+            addView(unetLayer)
         }
         layout.addView(layers)
+        layout.addView(timing)
+        val hasUnet = assets.list("").orEmpty().contains(UnetLocator.ASSET)
+        row(button(if (hasUnet) "Repérer avec U-Net" else "Modèle U-Net absent") { locate() }
+            .apply { isEnabled = hasUnet })
         row(button("Point OpenCV") { automatic?.let { run(it, "opencv") } }.apply { isEnabled = automatic != null },
             button("Point central") { run(center, "centre") })
         row(button("Historique") { showHistory() },
-            button("Relancer") { editor.point?.let { run(it, origin) } })
-        if (data.last == null) run(suggestion, origin)
-        else status.text = "${data.last.optInt("area_px")} px · ${data.last.optLong("duration_ms")} ms · point $origin"
+            button("Calculer SAM") { editor.point?.let { run(it, origin) } })
+        if (data.last != null) {
+            status.text = "${data.last.optInt("area_px")} px · ${data.last.optLong("duration_ms")} ms · point $origin"
+        } else {
+            status.text = "Point initial : $origin"
+        }
     }
 
     private fun <T> work(text: String, action: () -> T, onDone: () -> Unit = {}, onSuccess: (T) -> Unit) {
