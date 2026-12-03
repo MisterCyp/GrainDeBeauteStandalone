@@ -13,7 +13,6 @@ from mole_logic import (
     calculate_dimensions,
     calculate_max_dimension,
 )
-from matching_service_local import compute_feature_vector
 
 MARGIN = 30
 
@@ -110,6 +109,7 @@ def save_analysis(crop, radius, mask, contour, method_name, output_dir):
     }
 
     try:
+        from matching_service_local import compute_feature_vector
         feature_vector = compute_feature_vector(crop, mask, metrics)
         _log(f"feature_vector OK len={len(feature_vector) if feature_vector is not None else 0}")
     except Exception:

@@ -6,7 +6,7 @@ import numpy as np
 from analysis_runner import (
     _make_tight_circle_png, load_capture_crop, measure_preview, save_analysis, tight_window,
 )
-from mole_logic import segment_mole_smart
+from mole_logic import _apply_robust_smoothing, segment_mole_fixed_threshold, segment_mole_smart
 
 
 class SegmentationEditor:
@@ -25,10 +25,17 @@ class SegmentationEditor:
         height, width = self.visible.shape
         _, contour, _ = self.opencv
         if contour is not None:
-            filled = np.zeros(self.crop.shape[:2], np.uint8)
-            cv2.drawContours(filled, [contour], -1, 255, cv2.FILLED)
-            inner = filled[self.window].copy()
-            inner[~self.visible] = 0
+            inner = self._visible_contour(contour)
+            border = self.visible & (cv2.erode(self.visible.astype(np.uint8),
+                                               np.ones((7, 7), np.uint8)) == 0)
+            if np.any(inner[border]):
+                # Un noyau compact est plus fiable si le contour final a
+                # débordé jusqu’au bord et couvre une zone beaucoup plus vaste.
+                _, core = segment_mole_fixed_threshold(self.crop)
+                if core is not None and 0 < 8 * cv2.contourArea(core) < cv2.contourArea(contour):
+                    alternative = self._visible_contour(core)
+                    if np.any(alternative) and not np.any(alternative[border]):
+                        inner = alternative
             distance = cv2.distanceTransform(cv2.copyMakeBorder(inner, 1, 1, 1, 1, cv2.BORDER_CONSTANT),
                                              cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
             _, depth, _, (x, y) = cv2.minMaxLoc(distance)
@@ -36,14 +43,23 @@ class SegmentationEditor:
                 return json.dumps([(x - 1 + .5) / width, (y - 1 + .5) / height])
         return "[0.5, 0.5]"
 
+    def _visible_contour(self, contour):
+        filled = np.zeros(self.crop.shape[:2], np.uint8)
+        cv2.drawContours(filled, [contour], -1, 255, cv2.FILLED)
+        inner = filled[self.window].copy()
+        inner[~self.visible] = 0
+        return inner
+
     def preview_opencv(self, destination):
         return self._preview(*self.opencv, destination)
 
-    def preview_sam(self, mask_path, fx, fy, destination):
-        png = cv2.imread(mask_path, cv2.IMREAD_UNCHANGED)
-        if png is None or png.shape != self.image.shape:
-            raise ValueError("Le masque SAM ne correspond pas à la photo.")
-        active = (png[..., 3] > 0) & self.visible
+    def preview_sam(self, logits_path, fx, fy, destination):
+        logits = np.fromfile(logits_path, dtype="<f4")
+        if logits.size != 256 * 256:
+            raise ValueError("Le résultat SAM est incomplet.")
+        height, width = self.visible.shape
+        scores = cv2.resize(logits.reshape(256, 256), (width, height), interpolation=cv2.INTER_LINEAR)
+        active = (scores > 0) & self.visible
         x = min(int(fx * active.shape[1]), active.shape[1] - 1)
         y = min(int(fy * active.shape[0]), active.shape[0] - 1)
         _, labels = cv2.connectedComponents(active.astype(np.uint8))
@@ -55,6 +71,12 @@ class SegmentationEditor:
             raise ValueError("SAM a sélectionné presque toute la photo. Déplace le point sur le grain.")
         mask = np.zeros(self.crop.shape[:2], np.uint8)
         mask[self.window] = component.astype(np.uint8) * 255
+        allowed = np.zeros(mask.shape, bool)
+        allowed[self.window] = self.visible
+        smoothed, contour = _apply_robust_smoothing(mask, visible=allowed)
+        if contour is not None and cv2.contourArea(contour) > 0:
+            return self._preview(smoothed, contour, "SAM", destination)
+        # Le lissage peut effacer un très petit masque.
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         return self._preview(mask, max(contours, key=cv2.contourArea), "SAM", destination)
 

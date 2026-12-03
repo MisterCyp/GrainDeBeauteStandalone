@@ -189,15 +189,11 @@ def segment_mole_hysteresis(spacer_crop, core_ratio=0.75, wide_ratio=0.9):
     wide_mask = cv2.bitwise_and(wide_mask, wide_mask, mask=skin_mask)
 
     # 4. Propagation depuis le coeur principal
-    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(wide_mask, connectivity=8)
-    final_mask = np.zeros_like(wide_mask)
-    
-    for i in range(1, num_labels):
-        component_mask = (labels == i).astype(np.uint8) * 255
-        # On vérifie si ce composant large touche notre coeur principal nettoyé
-        intersection = cv2.bitwise_and(component_mask, clean_core_mask)
-        if np.any(intersection > 0):
-            final_mask = cv2.bitwise_or(final_mask, component_mask)
+    num_labels, labels, _, _ = cv2.connectedComponentsWithStats(wide_mask, connectivity=8)
+    connected_to_core = np.zeros(num_labels, dtype=np.uint8)
+    connected_to_core[labels[clean_core_mask > 0]] = 255
+    connected_to_core[0] = 0  # Fond
+    final_mask = connected_to_core[labels]
 
     # 5. Extraction du contour final
     final_contours, _ = cv2.findContours(final_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -207,7 +203,7 @@ def segment_mole_hysteresis(spacer_crop, core_ratio=0.75, wide_ratio=0.9):
         
     return None, None
 
-def _apply_robust_smoothing(mask, kernel_size=21, simplify_factor=0.005):
+def _apply_robust_smoothing(mask, kernel_size=21, simplify_factor=0.005, visible=None):
     """
     Fonction interne pour lisser et simplifier le masque et le contour.
     """
@@ -220,6 +216,8 @@ def _apply_robust_smoothing(mask, kernel_size=21, simplify_factor=0.005):
     # 2. Flou Gaussien (arrondit les angles)
     blurred = cv2.GaussianBlur(mask_closed, (kernel_size, kernel_size), 0)
     _, smoothed_mask = cv2.threshold(blurred, 128, 255, cv2.THRESH_BINARY)
+    if visible is not None:
+        smoothed_mask[~visible] = 0
     
     # 3. Extraction et simplification du contour
     contours, _ = cv2.findContours(smoothed_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)

@@ -63,6 +63,7 @@ internal fun SegmentationEditorDialog(
     var showOriginal by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
+    var recalculateOpenCv by remember { mutableStateOf(false) }
 
     LaunchedEffect(editor) {
         try {
@@ -82,13 +83,13 @@ internal fun SegmentationEditorDialog(
 
     val selectedPoint = point.takeIf { model == SegmentationModel.SAM }
     val ready = preview?.takeIf { it.model == model && it.point == selectedPoint && !loading }
-    LaunchedEffect(source, model, selectedPoint, attempt) {
+    LaunchedEffect(source, model, selectedPoint, attempt, recalculateOpenCv) {
         val opened = source ?: return@LaunchedEffect
         loading = true
         preview = null
         error = null
         try {
-            preview = editor.preview(model, selectedPoint ?: opened.automaticPoint)
+            preview = editor.preview(model, selectedPoint ?: opened.automaticPoint, recalculateOpenCv)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -131,10 +132,14 @@ internal fun SegmentationEditorDialog(
                                 }
                             }
                         },
-                        enabled = ready != null && !saving,
+                        enabled = ready != null && !ready.alreadySaved && !saving,
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                     ) {
-                        Text(if (saving) "Enregistrement…" else "Utiliser ce détourage")
+                        Text(when {
+                            saving -> "Enregistrement…"
+                            ready?.alreadySaved == true -> "Détourage déjà enregistré"
+                            else -> "Utiliser ce détourage"
+                        })
                     }
                 }
             },
@@ -147,7 +152,7 @@ internal fun SegmentationEditorDialog(
                     SegmentationModel.entries.forEachIndexed { index, candidate ->
                         SegmentedButton(
                             selected = model == candidate,
-                            onClick = { model = candidate; showOriginal = false },
+                            onClick = { model = candidate; showOriginal = false; recalculateOpenCv = false },
                             shape = SegmentedButtonDefaults.itemShape(index, SegmentationModel.entries.size),
                             enabled = source != null && !saving,
                         ) { Text(candidate.label) }
@@ -189,6 +194,13 @@ internal fun SegmentationEditorDialog(
                 ready?.let {
                     Text(String.format(Locale.getDefault(), "Surface %.2f mm²  ·  Diamètre max. %.2f mm", it.area, it.diameter),
                         style = MaterialTheme.typography.titleSmall)
+                    if (it.alreadySaved) {
+                        TextButton(onClick = {
+                            preview = null
+                            showOriginal = false
+                            recalculateOpenCv = true
+                        }) { Text("Recalculer avec OpenCV") }
+                    }
                 }
                 error?.let {
                     Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {

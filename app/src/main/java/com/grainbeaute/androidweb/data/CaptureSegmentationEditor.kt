@@ -25,10 +25,11 @@ internal class CaptureSegmentationEditor(private val context: Context, capture: 
     private val sourcePath = capture.imagePath
     internal val captureId = capture.id
     internal val previousResultPath = capture.analyzedImagePath
+    private val savedOpenCv = capture.analysisResult
+        ?.takeIf { capture.status == "done" && it.methodUsed in setOf("HYST", "FIXE") }
     private val lock = Mutex()
     private var directory: File? = null
     private lateinit var session: PyObject
-    private var sam: SamEngine? = null
     private lateinit var crop: Bitmap
     private var previewFile: File? = null
     private var revision = 0
@@ -41,6 +42,7 @@ internal class CaptureSegmentationEditor(private val context: Context, capture: 
         val model: SegmentationModel,
         val point: SegmentationPoint?,
         val revision: Int,
+        val alreadySaved: Boolean = false,
     )
 
     suspend fun open(): Source = onWorker {
@@ -55,8 +57,17 @@ internal class CaptureSegmentationEditor(private val context: Context, capture: 
         Source(crop, SegmentationPoint(point.getDouble(0).toFloat(), point.getDouble(1).toFloat()))
     }
 
-    suspend fun preview(model: SegmentationModel, point: SegmentationPoint): Preview = onWorker {
+    suspend fun preview(model: SegmentationModel, point: SegmentationPoint, recalculate: Boolean): Preview = onWorker {
         revision += 1
+        if (model == SegmentationModel.OPENCV && !recalculate && savedOpenCv != null) {
+            val saved = previousResultPath?.let { BitmapFactory.decodeFile(it) }
+            val area = savedOpenCv.areaMm2
+            val diameter = savedOpenCv.maxDimensionMm
+            if (saved != null && area != null && diameter != null) {
+                return@onWorker Preview(saved, area.toDouble(), diameter.toDouble(), model, null, revision,
+                    alreadySaved = true)
+            }
+        }
         val folder = checkNotNull(directory)
         val output = File(folder, "preview-$revision.png")
         previewFile?.delete()
@@ -65,17 +76,14 @@ internal class CaptureSegmentationEditor(private val context: Context, capture: 
         val result = if (appliedPoint == null) {
             session.callAttr("preview_opencv", output.path)
         } else {
-            val engine = sam ?: SamEngine(context).also { sam = it }
             val x = appliedPoint.x * crop.width
             val y = appliedPoint.y * crop.height
-            val mask = engine.predict(folder.name, crop, PointF(x, y)).mask
-            val maskFile = File(folder, "sam-mask.png")
+            val logits = File(folder, "sam-mask.f32")
             try {
-                maskFile.outputStream().use { check(mask.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-                session.callAttr("preview_sam", maskFile.path, appliedPoint.x, appliedPoint.y, output.path)
+                SamEngineCache.predict(context, folder.name, crop, PointF(x, y), logits)
+                session.callAttr("preview_sam", logits.path, appliedPoint.x, appliedPoint.y, output.path)
             } finally {
-                mask.recycle()
-                maskFile.delete()
+                logits.delete()
             }
         }
         val fields = JSONObject(result.toString())
@@ -85,18 +93,19 @@ internal class CaptureSegmentationEditor(private val context: Context, capture: 
 
     suspend fun save(preview: Preview, output: File): String = onWorker {
         check(preview.revision == revision) { "Cet aperçu a été remplacé. Recalcule le détourage." }
+        check(!preview.alreadySaved) { "Ce détourage est déjà enregistré." }
         session.callAttr("save", output.path).toString()
     }
 
     suspend fun close() = onWorker {
         try {
-            sam?.close()
+            directory?.let { SamEngineCache.releaseImage(it.name) }
         } finally {
             directory?.deleteRecursively()
         }
     }
 
-    private suspend fun <T> onWorker(block: () -> T): T = withContext(Dispatchers.IO) {
+    private suspend fun <T> onWorker(block: suspend () -> T): T = withContext(Dispatchers.IO) {
         lock.withLock { block() }
     }
 }
