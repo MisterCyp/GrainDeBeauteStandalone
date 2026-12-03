@@ -73,7 +73,10 @@ data class LocalCapture(
     val suggestions: List<LocalMoleCandidate>? = null,
     val analysisResult: LocalAnalysisResult? = null,
     val createdAt: Long,
+    val segmentationPoint: SegmentationPoint? = null,
 )
+
+data class SegmentationPoint(val x: Float, val y: Float)
 
 data class LocalMoleCandidate(
     val moleId: Int,

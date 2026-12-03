@@ -1,0 +1,102 @@
+package com.grainbeaute.androidweb.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.PointF
+import com.chaquo.python.PyObject
+import com.chaquo.python.Python
+import com.grainbeaute.androidweb.model.LocalCapture
+import com.grainbeaute.androidweb.model.SegmentationPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+internal enum class SegmentationModel(val label: String) {
+    OPENCV("OpenCV"), SAM("SAM 2.1");
+}
+
+internal class CaptureSegmentationEditor(private val context: Context, capture: LocalCapture) {
+    private val sourcePath = capture.imagePath
+    internal val captureId = capture.id
+    internal val previousResultPath = capture.analyzedImagePath
+    private val lock = Mutex()
+    private var directory: File? = null
+    private lateinit var session: PyObject
+    private var sam: SamEngine? = null
+    private lateinit var crop: Bitmap
+    private var previewFile: File? = null
+    private var revision = 0
+
+    data class Source(val photo: Bitmap, val automaticPoint: SegmentationPoint)
+    data class Preview(
+        val image: Bitmap,
+        val area: Double,
+        val diameter: Double,
+        val model: SegmentationModel,
+        val point: SegmentationPoint?,
+        val revision: Int,
+    )
+
+    suspend fun open(): Source = onWorker {
+        val folder = File(context.cacheDir, "segmentation-${UUID.randomUUID()}")
+        check(folder.mkdir()) { "Impossible de préparer le détourage." }
+        directory = folder
+        val photo = File(folder, "crop.png")
+        session = Python.getInstance().getModule("segmentation_editor")
+            .callAttr("SegmentationEditor", sourcePath, photo.path)
+        crop = checkNotNull(BitmapFactory.decodeFile(photo.path)) { "Impossible d’afficher la photo." }
+        val point = JSONArray(session.callAttr("automatic_point").toString())
+        Source(crop, SegmentationPoint(point.getDouble(0).toFloat(), point.getDouble(1).toFloat()))
+    }
+
+    suspend fun preview(model: SegmentationModel, point: SegmentationPoint): Preview = onWorker {
+        revision += 1
+        val folder = checkNotNull(directory)
+        val output = File(folder, "preview-$revision.png")
+        previewFile?.delete()
+        previewFile = output
+        val appliedPoint = point.takeIf { model == SegmentationModel.SAM }
+        val result = if (appliedPoint == null) {
+            session.callAttr("preview_opencv", output.path)
+        } else {
+            val engine = sam ?: SamEngine(context).also { sam = it }
+            val x = appliedPoint.x * crop.width
+            val y = appliedPoint.y * crop.height
+            val mask = engine.predict(folder.name, crop, PointF(x, y)).mask
+            val maskFile = File(folder, "sam-mask.png")
+            try {
+                maskFile.outputStream().use { check(mask.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                session.callAttr("preview_sam", maskFile.path, appliedPoint.x, appliedPoint.y, output.path)
+            } finally {
+                mask.recycle()
+                maskFile.delete()
+            }
+        }
+        val fields = JSONObject(result.toString())
+        Preview(checkNotNull(BitmapFactory.decodeFile(output.path)), fields.getDouble("area"),
+            fields.getDouble("diameter"), model, appliedPoint, revision)
+    }
+
+    suspend fun save(preview: Preview, output: File): String = onWorker {
+        check(preview.revision == revision) { "Cet aperçu a été remplacé. Recalcule le détourage." }
+        session.callAttr("save", output.path).toString()
+    }
+
+    suspend fun close() = onWorker {
+        try {
+            sam?.close()
+        } finally {
+            directory?.deleteRecursively()
+        }
+    }
+
+    private suspend fun <T> onWorker(block: () -> T): T = withContext(Dispatchers.IO) {
+        lock.withLock { block() }
+    }
+}

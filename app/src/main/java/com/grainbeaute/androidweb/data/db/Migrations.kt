@@ -155,8 +155,13 @@ object Migrations {
         }
     }
 
-    /**
-     * Liste ordonnée de toutes les migrations à appliquer au builder.
-     */
-    val ALL = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+    /** Point de guidage SAM en coordonnées normalisées dans le crop. */
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `captures` ADD COLUMN `segmentationPointX` REAL")
+            db.execSQL("ALTER TABLE `captures` ADD COLUMN `segmentationPointY` REAL")
+        }
+    }
+
+    val ALL = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
 }

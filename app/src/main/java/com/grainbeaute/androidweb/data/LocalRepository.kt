@@ -2,14 +2,17 @@ package com.grainbeaute.androidweb.data
 
 import android.content.Context
 import android.util.Log
+import androidx.room.withTransaction
 import com.chaquo.python.Python
 import com.google.gson.Gson
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import com.grainbeaute.androidweb.data.db.*
 import com.grainbeaute.androidweb.model.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -281,35 +284,10 @@ class LocalRepository(private val context: Context) {
             val result = JsonParser.parseString(jsonStr).asJsonObject
             Log.d("GrainAnalysis", "run_analysis OK method=${result.get("method_used")?.asString}")
 
-            val fvType = object : TypeToken<List<Float>>() {}.type
-            val featureVector: List<Float>? = result.get("feature_vector")
-                ?.takeIf { !it.isJsonNull }
-                ?.let { gson.fromJson(it, fvType) }
-            Log.d("GrainAnalysis", "feature_vector: ${if (featureVector != null) "${featureVector.size} dims" else "null"}")
-            val featureVectorJson = featureVector?.let { gson.toJson(it) }
-
-            val matchResult = featureVector?.let { runMatching(captureId, it) }
-            val suggestionsJson = matchResult?.first
-            val isConfident = matchResult?.second ?: false
-            Log.d("GrainAnalysis", "matching: isConfident=$isConfident suggestions=${suggestionsJson?.take(80)}")
-
-            val entity = captureDao.getById(captureId) ?: return
-            captureDao.update(
-                entity.copy(
-                    status = "done",
-                    analyzedImagePath = result.get("analyzed_image_path")?.asString,
-                    croppedImagePath = result.get("cropped_image_path")?.asString,
-                    areaMm2 = result.get("area_mm2")?.asFloat,
-                    maxDimensionMm = result.get("max_dimension_mm")?.asFloat,
-                    circularity = result.get("circularity")?.asFloat,
-                    asymmetry = result.get("asymmetry")?.asFloat,
-                    colorVariation = result.get("color_variation")?.asFloat,
-                    methodUsed = result.get("method_used")?.asString,
-                    featureVector = featureVectorJson,
-                    suggestions = suggestionsJson,
-                    isConfident = isConfident,
-                )
-            )
+            db.withTransaction {
+                val entity = captureDao.getById(captureId) ?: return@withTransaction
+                captureDao.update(analysisResult(entity, result, null))
+            }
             Log.d("GrainAnalysis", "DONE captureId=$captureId status=done area=${result.get("area_mm2")?.asFloat}")
         } catch (e: Exception) {
             val fullTrace = e.stackTraceToString()
@@ -318,6 +296,57 @@ class LocalRepository(private val context: Context) {
             captureDao.update(entity.copy(status = "error", errorMessage = e.message ?: "Erreur inconnue"))
         }
     }
+
+    internal suspend fun saveSegmentation(
+        editor: CaptureSegmentationEditor,
+        preview: CaptureSegmentationEditor.Preview,
+    ): LocalCapture = withContext(Dispatchers.IO + NonCancellable) {
+        val result = JsonParser.parseString(editor.save(preview, imagesDir)).asJsonObject
+        val files = listOfNotNull(result.path("analyzed_image_path"), result.path("cropped_image_path"))
+        var saved = false
+        try {
+            val updated = db.withTransaction {
+                val current = checkNotNull(captureDao.getById(editor.captureId)) { "Cette photo a été supprimée." }
+                check(current.status != "pending" && current.analyzedImagePath == editor.previousResultPath) {
+                    "L’analyse a changé. Rouvre la photo avant de modifier le détourage."
+                }
+                analysisResult(current, result, preview.point).also { captureDao.update(it) }
+            }
+            saved = true
+            updated.toLocalCapture()
+        } finally {
+            if (!saved) files.forEach { File(it).delete() }
+        }
+    }
+
+    private suspend fun analysisResult(
+        entity: CaptureEntity,
+        result: JsonObject,
+        point: SegmentationPoint?,
+    ): CaptureEntity {
+        val vector: List<Float>? = result.get("feature_vector")?.takeUnless { it.isJsonNull }
+            ?.let { gson.fromJson(it, object : TypeToken<List<Float>>() {}.type) }
+        val match = vector?.let { runMatching(entity.id, it) }
+        return entity.copy(
+            status = "done",
+            errorMessage = null,
+            analyzedImagePath = result.path("analyzed_image_path"),
+            croppedImagePath = result.path("cropped_image_path"),
+            areaMm2 = result.get("area_mm2")?.asFloat,
+            maxDimensionMm = result.get("max_dimension_mm")?.asFloat,
+            circularity = result.get("circularity")?.asFloat,
+            asymmetry = result.get("asymmetry")?.asFloat,
+            colorVariation = result.get("color_variation")?.asFloat,
+            methodUsed = result.path("method_used"),
+            segmentationPointX = point?.x,
+            segmentationPointY = point?.y,
+            featureVector = vector?.let { gson.toJson(it) },
+            suggestions = match?.first,
+            isConfident = match?.second ?: false,
+        )
+    }
+
+    private fun JsonObject.path(name: String): String? = get(name)?.takeUnless { it.isJsonNull }?.asString
 
     private suspend fun runMatching(
         excludeCaptureId: Int,
@@ -420,6 +449,7 @@ class LocalRepository(private val context: Context) {
             suggestions = suggestionsList,
             analysisResult = ar,
             createdAt = createdAt,
+            segmentationPoint = segmentationPointX?.let { x -> segmentationPointY?.let { y -> SegmentationPoint(x, y) } },
         )
     }
 

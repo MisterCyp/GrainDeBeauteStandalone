@@ -19,6 +19,10 @@ local.properties
 
 # APK / release
 /app/release/
+/app/src/main/assets/sam-*.onnx
+/app/src/main/assets/sam-*.download
+/app/src/main/assets/SAM2-LICENSE.txt
+/app/src/main/assets/SAM2-LICENSE.txt.download
 *.jks
 *.keystore
 

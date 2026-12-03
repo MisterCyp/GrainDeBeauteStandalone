@@ -21,8 +21,19 @@ L'application s'appuie sur deux éléments :
 1.  Imprimer l'accessoire 3D (fichiers dans le dossier `hardware/`).
 2.  Prendre une photo en posant l'accessoire sur la peau.
 3.  L'application enregistre la photo et affiche les mesures de taille et de surface.
+4.  Dans une analyse, ouvrez **Corriger le détourage**, puis choisissez **OpenCV** ou **SAM 2.1**.
+    Avec SAM, touchez le grain pour déplacer le point jaune. L'aperçu et les mesures
+    deviennent le résultat de la capture après **Utiliser ce détourage**.
 
 ## Développement
+
+Pour inclure SAM dans un build local, téléchargez les deux poids ONNX vérifiés
+avant de lancer Gradle ou Android Studio. Les poids sont embarqués dans l'APK
+et l'analyse se fait sur le téléphone, hors ligne.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File app/download-sam-model.ps1
+```
 
 Le code a été écrit avec l'aide d'outils d'intelligence artificielle (Claude Code, Gemini), ce qui a permis de construire l'application rapidement en se concentrant sur les résultats et la logique métier. 
 

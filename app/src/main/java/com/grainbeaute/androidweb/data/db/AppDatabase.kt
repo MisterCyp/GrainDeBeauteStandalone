@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MoleDiagnosisEntity::class,
         AppSettingsEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(Converters::class)

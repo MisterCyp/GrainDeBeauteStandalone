@@ -31,6 +31,12 @@ def _make_tight_circle_png(img_bgr):
     return bgra[cy - r:cy + r, cx - r:cx + r]
 
 
+def tight_window(crop):
+    h, w = crop.shape[:2]
+    r = max(min(w, h) // 2 - MARGIN, 1)
+    return slice(h // 2 - r, h // 2 + r), slice(w // 2 - r, w // 2 + r)
+
+
 def _log(msg):
     print(f"[GrainAnalysis] {msg}", flush=True)
 
@@ -51,8 +57,14 @@ def run_analysis(image_path, output_dir):
     """
     _log(f"START image_path={image_path!r} output_dir={output_dir!r}")
 
-    os.makedirs(output_dir, exist_ok=True)
+    crop, radius = load_capture_crop(image_path)
+    mask, contour, method_name, _ = segment_mole_smart(crop)
+    if mask is None or contour is None:
+        raise ValueError("Échec de la segmentation du grain de beauté")
+    return save_analysis(crop, radius, mask, contour, method_name, output_dir)
 
+
+def load_capture_crop(image_path):
     img = cv2.imread(image_path)
     if img is None:
         _log(f"FAILED: cv2.imread returned None — fichier inexistant ou illisible")
@@ -65,23 +77,30 @@ def run_analysis(image_path, output_dir):
         _log(f"EXCEPTION in detect_spacer_ring:\n{traceback.format_exc()}")
         raise
     _log(f"detect_spacer_ring → center={center} radius={radius}")
-    if center is None:
+    if center is None or radius <= MARGIN:
         raise ValueError("Pièce 3D (spacer ring) non détectée dans l'image")
 
     crop = mask_and_crop_spacer(img, center, radius)
     _log(f"mask_and_crop_spacer OK crop.shape={crop.shape}")
 
-    try:
-        mask, contour, method_name, growth_ratio = segment_mole_smart(crop)
-    except Exception:
-        _log(f"EXCEPTION in segment_mole_smart:\n{traceback.format_exc()}")
-        raise
-    _log(f"segment_mole_smart → method={method_name} mask={'OK' if mask is not None else 'None'} contour={'OK' if contour is not None else 'None'}")
-    if mask is None or contour is None:
-        raise ValueError("Échec de la segmentation du grain de beauté")
+    return crop, radius
 
+
+def measure_preview(crop, radius, contour):
     area_mm2 = calculate_dimensions(contour, radius)
     max_dim_mm, p1, p2 = calculate_max_dimension(contour, radius)
+    vis = crop.copy()
+    cv2.drawContours(vis, [contour], -1, (0, 255, 0), 2)
+    if p1 is not None and p2 is not None:
+        cv2.line(vis, p1, p2, (0, 0, 255), 2)
+        cv2.circle(vis, p1, 4, (0, 0, 255), -1)
+        cv2.circle(vis, p2, 4, (0, 0, 255), -1)
+    return float(area_mm2), float(max_dim_mm), _make_tight_circle_png(vis)
+
+
+def save_analysis(crop, radius, mask, contour, method_name, output_dir):
+    os.makedirs(output_dir, exist_ok=True)
+    area_mm2, max_dim_mm, vis_tight = measure_preview(crop, radius, contour)
     # circularity, asymmetry et color_variation désactivés — non affichés dans l'app
     _log(f"métriques: area={area_mm2:.3f} max_dim={max_dim_mm:.3f}")
 
@@ -97,18 +116,9 @@ def run_analysis(image_path, output_dir):
         _log(f"EXCEPTION in compute_feature_vector (non bloquant):\n{traceback.format_exc()}")
         feature_vector = None
 
-    # Image annotée
-    vis = crop.copy()
-    cv2.drawContours(vis, [contour], -1, (0, 255, 0), 2)
-    if p1 is not None and p2 is not None:
-        cv2.line(vis, p1, p2, (0, 0, 255), 2)
-        cv2.circle(vis, p1, 4, (0, 0, 255), -1)
-        cv2.circle(vis, p2, 4, (0, 0, 255), -1)
-
-    vis_tight = _make_tight_circle_png(vis)
     analyzed_path = os.path.join(output_dir, "analyzed_" + uuid.uuid4().hex + ".png")
-    ok = cv2.imwrite(analyzed_path, vis_tight)
-    _log(f"imwrite analyzed → {'OK' if ok else 'FAILED'} path={analyzed_path!r}")
+    if not cv2.imwrite(analyzed_path, vis_tight):
+        raise OSError("Impossible d’enregistrer le détourage")
 
     # Image croppée
     cropped_image_path = None

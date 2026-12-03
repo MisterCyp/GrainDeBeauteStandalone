@@ -228,6 +228,7 @@ fun CapturePageContent(
 
     var expandedImagePath by remember { mutableStateOf<String?>(null) }
     var showAnalyzed by remember { mutableStateOf(false) }
+    var showSegmentationEditor by remember(initialCapture.id) { mutableStateOf(false) }
 
     LaunchedEffect(expandedImagePath) {
         onZoomStateChanged(expandedImagePath != null)
@@ -299,6 +300,9 @@ fun CapturePageContent(
                     }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
+                Button(onClick = { showSegmentationEditor = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Corriger le détourage")
+                }
                 Button(
                     onClick = {
                         scope.launch {
@@ -327,7 +331,7 @@ fun CapturePageContent(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
-                    Text(if (isRetrying) "Relance en cours…" else "Relancer l'analyse")
+                    Text(if (isRetrying) "Relance en cours…" else "Relancer l’analyse OpenCV")
                 }
             } else {
                 Text(
@@ -363,7 +367,13 @@ fun CapturePageContent(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                if (capture.status == "done") {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(onClick = { showSegmentationEditor = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Corriger le détourage")
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
 
                 Card(
                     modifier = Modifier
@@ -401,7 +411,13 @@ fun CapturePageContent(
                             MetricRow("Surface", "${String.format("%.2f", res.areaMm2)} mm²")
                             MetricRow("Dimension Max", "${String.format("%.2f", res.maxDimensionMm)} mm")
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text("Méthode: ${res.methodUsed}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                            val method = when (res.methodUsed) {
+                                "SAM" -> "SAM 2.1"
+                                "HYST" -> "OpenCV · hystérésis"
+                                "FIXE" -> "OpenCV · seuil fixe"
+                                else -> res.methodUsed
+                            }
+                            method?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Color.Gray) }
                         } ?: Text("Pas de métriques disponibles")
 
                         Spacer(modifier = Modifier.height(8.dp))
@@ -420,6 +436,18 @@ fun CapturePageContent(
             FullScreenZoomOverlay(
                 imagePath = path,
                 onDismiss = { expandedImagePath = null }
+            )
+        }
+        if (showSegmentationEditor) {
+            SegmentationEditorDialog(
+                capture = capture,
+                repository = repository,
+                onDismiss = { showSegmentationEditor = false },
+                onSave = {
+                    capture = it
+                    showAnalyzed = true
+                    showSegmentationEditor = false
+                },
             )
         }
     }
