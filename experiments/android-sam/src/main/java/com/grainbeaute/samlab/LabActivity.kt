@@ -10,12 +10,15 @@ import android.graphics.PointF
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -45,6 +48,8 @@ class LabActivity : ComponentActivity() {
     private lateinit var store: CaptureStore
     private var engine: SamEngine? = null
     private var locator: UnetLocator? = null
+    private var imaLocator: ImaPlusPlusLocalizationEngine? = null
+    private var imaBack: (() -> Unit)? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private var cameraRequest = 0
     private var busy = false
@@ -73,6 +78,7 @@ class LabActivity : ComponentActivity() {
                 when (page) {
                     "confirm" -> { discardPending(); showCamera() }
                     "history" -> finish()
+                    "ima-localisation" -> imaBack?.invoke()
                     else -> showHistory()
                 }
             }
@@ -85,6 +91,7 @@ class LabActivity : ComponentActivity() {
         stopCamera()
         worker.execute {
             runCatching { engine?.close() }
+            runCatching { imaLocator?.close() }
             locator?.close()
         }
         worker.shutdown()
@@ -105,6 +112,7 @@ class LabActivity : ComponentActivity() {
     private fun showPage(name: String, title: String, subtitle: String) {
         stopCamera()
         page = name
+        imaBack = null
         layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(12))
@@ -114,6 +122,125 @@ class LabActivity : ComponentActivity() {
         layout.addView(label(subtitle, 14))
         status = label("", 14)
         setContentView(layout)
+    }
+
+    private fun showImaLocalization(folder: File, data: EditorData) {
+        showPage(
+            "ima-localisation",
+            "Localisation IMA++",
+            "Méthode expérimentale EXP006–008 · aucun impact sur les mesures définitives.",
+        )
+        imaBack = { openCapture(folder) }
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val initial = ImageView(this).apply {
+            contentDescription = "Image circulaire initiale"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            setImageBitmap(data.photo)
+        }
+        val overlay = ImageView(this).apply {
+            contentDescription = "Contour bleu et carré de recadrage jaune"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+        }
+        val nativeCrop = ImageView(this).apply {
+            contentDescription = "Aperçu du recadrage natif"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+        }
+        val result = label("Aucune inférence exécutée.", 14)
+        val threshold = EditText(this).apply {
+            hint = "Seuil"
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText("0.025")
+            contentDescription = "Seuil de probabilité"
+        }
+        val factor = EditText(this).apply {
+            hint = "Coefficient"
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText("2")
+            contentDescription = "Coefficient de recadrage"
+        }
+
+        fun preview(title: String, view: ImageView) {
+            content.addView(label(title, 15).apply { setTypeface(typeface, Typeface.BOLD) })
+            content.addView(view, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(300),
+            ))
+        }
+
+        fun value(field: EditText): Float? = field.text.toString().replace(',', '.').toFloatOrNull()
+
+        fun execute() {
+            val t = value(threshold)?.takeIf { it in 0f..1f }
+            val f = value(factor)?.takeIf { it > 0f }
+            threshold.error = if (t == null) "Valeur entre 0 et 1" else null
+            factor.error = if (f == null) "Valeur strictement positive" else null
+            if (t == null || f == null) return
+            work("Localisation IMA++ en cours…", {
+                val model = imaLocator ?: ImaPlusPlusLocalizationEngine(applicationContext).also { imaLocator = it }
+                val prediction = model.localize(data.photo, ImaPlusPlusLocalizationEngine.Settings(t, f))
+                prediction to model.renderOverlay(data.photo, prediction)
+            }) { (prediction, rendered) ->
+                overlay.setImageBitmap(rendered)
+                nativeCrop.setImageBitmap(prediction.croppedBitmap)
+                val timings = prediction.timings
+                val timeText = String.format(
+                    Locale.FRANCE,
+                    "Prétraitement %.1f ms · ONNX %.1f ms\nPost-traitement %.1f ms · Total %.1f ms",
+                    timings.preprocessingMs,
+                    timings.inferenceMs,
+                    timings.postprocessingMs,
+                    timings.totalMs,
+                )
+                val crop = prediction.nativeCrop
+                result.text = if (crop == null) {
+                    status.text = "Inférence terminée · aucune composante."
+                    "Aucune composante détectée au seuil ${String.format(Locale.FRANCE, "%.4f", t)}.\n$timeText"
+                } else {
+                    status.text = "Localisation terminée."
+                    val component = checkNotNull(prediction.selectedComponent)
+                    String.format(
+                        Locale.FRANCE,
+                        "Recadrage natif %d × %d px · origine (%d, %d)\n" +
+                            "Composante %d × %d px · masse %.3f · score %.3f\n%s",
+                        crop.side,
+                        crop.side,
+                        crop.left,
+                        crop.top,
+                        component.width,
+                        component.height,
+                        component.mass,
+                        component.score,
+                        timeText,
+                    )
+                }
+            }
+        }
+
+        preview("Image circulaire initiale", initial)
+        preview("Localisation (bleu) et recadrage (jaune)", overlay)
+        preview("Recadrage natif avec remplissage noir", nativeCrop)
+        content.addView(result)
+        content.addView(label("Réglages expérimentaux", 15).apply { setTypeface(typeface, Typeface.BOLD) })
+        content.addView(LinearLayout(this).apply {
+            addView(threshold, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(factor, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        })
+        content.addView(LinearLayout(this).apply {
+            addView(button("Exécuter") { execute() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(button("Valeurs par défaut") {
+                threshold.setText("0.025")
+                factor.setText("2")
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        })
+        content.addView(button("Retour au détourage") { openCapture(folder) })
+        layout.addView(status)
+        fill(ScrollView(this).apply { addView(content) })
+        execute()
     }
 
     private fun label(text: String, size: Int) = TextView(this).apply {
@@ -378,6 +505,10 @@ class LabActivity : ComponentActivity() {
             button("Point central") { run(center, "centre") })
         row(button("Historique") { showHistory() },
             button("Calculer SAM") { editor.point?.let { run(it, origin) } })
+        row(button("Localisation IMA++") {
+            if (data.crop.optBoolean("ring") && crop.width == crop.height) showImaLocalization(folder, data)
+            else message("La localisation IMA++ nécessite un crop circulaire carré de l’embout.")
+        })
         if (data.last != null) {
             status.text = "${data.last.optInt("area_px")} px · ${data.last.optLong("duration_ms")} ms · point $origin"
         } else {

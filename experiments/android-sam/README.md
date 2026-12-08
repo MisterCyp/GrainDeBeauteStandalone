@@ -36,6 +36,24 @@ Les chronos indiquent les durées du repérage et de l’inférence ONNX.
 La moyenne porte sur les essais de la photo ouverte. Le premier chargement du modèle est
 chronométré à part. **Calculer SAM** utilise ensuite le point affiché.
 
+## Essayer la localisation IMA++
+
+Ouvrez une acquisition existante puis choisissez **Localisation IMA++**. Cet essai utilise le
+crop circulaire natif sans annotation et reste entièrement séparé des mesures de surface et de
+diamètre. L'écran montre le contour sélectionné en bleu, le cadre en jaune et le carré natif avec
+son éventuel remplissage noir. Le seuil (0,025) et le coefficient de recadrage (2) peuvent être
+modifiés puis restaurés.
+
+Le modèle FP32 est `src/main/assets/ima-plusplus-localisation-192.onnx`. Pour le régénérer depuis
+le checkpoint epoch 29 et recréer les fixtures de parité :
+
+```powershell
+python experiments/IMAplusplus_audit004_scripts/export_localisation_onnx.py
+```
+
+Le test instrumenté `ImaPlusPlusLocalizationParityTest` compare le prétraitement, les
+probabilités, la composante `center_weighted` et les coordonnées natives avec la référence PC.
+
 ## Construire
 
 Depuis la racine du dépôt sous PowerShell, avec Android SDK et Java configurés.

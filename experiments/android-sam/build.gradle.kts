@@ -13,6 +13,7 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     compileOptions {
@@ -43,6 +44,9 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.3.1")
     implementation("androidx.camera:camera-view:1.3.1")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+    androidTestImplementation("androidx.test:core:1.5.0")
+    androidTestImplementation("androidx.test.ext:junit:1.1.5")
+    androidTestImplementation("androidx.test:runner:1.5.2")
 }
 
 tasks.named("preBuild") {
@@ -51,6 +55,9 @@ tasks.named("preBuild") {
             check(file("src/main/assets/$name").isFile) {
                 "Poids SAM manquants. Exécuter experiments/android-sam/download-model.ps1."
             }
+        }
+        check(file("src/main/assets/ima-plusplus-localisation-192.onnx").isFile) {
+            "Modèle IMA++ manquant. Exécuter experiments/IMAplusplus_audit004_scripts/export_localisation_onnx.py."
         }
     }
 }
