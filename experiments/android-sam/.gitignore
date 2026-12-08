@@ -1,6 +1,5 @@
 /build/
 /src/main/assets/*.onnx
-!/src/main/assets/ima-plusplus-localisation-192.onnx
 /src/main/assets/*.download
 /src/main/assets/SAM2-LICENSE.txt
 __pycache__/

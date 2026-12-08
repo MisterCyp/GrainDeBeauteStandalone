@@ -72,6 +72,10 @@ android {
         compose = true
     }
     androidResources { noCompress += "onnx" }
+    sourceSets.getByName("main") {
+        java.srcDir(rootProject.file("shared/ima-localisation/kotlin"))
+        assets.srcDir(rootProject.file("shared/ima-localisation/assets"))
+    }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

@@ -22,6 +22,10 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     androidResources { noCompress += "onnx" }
+    sourceSets.getByName("main") {
+        java.srcDir(rootProject.file("shared/ima-localisation/kotlin"))
+        assets.srcDir(rootProject.file("shared/ima-localisation/assets"))
+    }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
@@ -56,7 +60,7 @@ tasks.named("preBuild") {
                 "Poids SAM manquants. Exécuter experiments/android-sam/download-model.ps1."
             }
         }
-        check(file("src/main/assets/ima-plusplus-localisation-192.onnx").isFile) {
+        check(rootProject.file("shared/ima-localisation/assets/ima-plusplus-localisation-192.onnx").isFile) {
             "Modèle IMA++ manquant. Exécuter experiments/IMAplusplus_audit004_scripts/export_localisation_onnx.py."
         }
     }

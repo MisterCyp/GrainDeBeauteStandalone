@@ -8,7 +8,6 @@ import uuid
 import numpy as np
 from mole_logic import (
     detect_spacer_ring,
-    mask_and_crop_spacer,
     segment_mole_smart,
     calculate_dimensions,
     calculate_max_dimension,
@@ -63,7 +62,7 @@ def run_analysis(image_path, output_dir):
     return save_analysis(crop, radius, mask, contour, method_name, output_dir)
 
 
-def load_capture_crop(image_path):
+def load_capture_frame(image_path):
     img = cv2.imread(image_path)
     if img is None:
         _log(f"FAILED: cv2.imread returned None — fichier inexistant ou illisible")
@@ -79,13 +78,44 @@ def load_capture_crop(image_path):
     if center is None or radius <= MARGIN:
         raise ValueError("Pièce 3D (spacer ring) non détectée dans l'image")
 
-    crop = mask_and_crop_spacer(img, center, radius)
-    _log(f"mask_and_crop_spacer OK crop.shape={crop.shape}")
+    x, y = center
+    left, top = x - radius, y - radius
+    crop = copy_native_square(img, left, top, 2 * radius)
+    visible = np.zeros(crop.shape[:2], np.uint8)
+    cv2.circle(visible, (radius, radius), radius - MARGIN, 255, -1)
+    # L'embout peut toucher le bord de l'image. Le cadre et son origine restent fixes.
+    _, target = native_slices(img.shape, left, top, 2 * radius)
+    valid = np.zeros_like(visible)
+    valid[target] = 255
+    visible &= valid
+    crop[visible == 0] = 0
+    return crop, radius, visible, (left, top)
 
+
+def load_capture_crop(image_path):
+    crop, radius, _, _ = load_capture_frame(image_path)
     return crop, radius
 
 
-def measure_preview(crop, radius, contour):
+def native_slices(shape, left, top, side):
+    height, width = shape[:2]
+    x0, x1 = max(0, left), min(width, left + side)
+    y0, y1 = max(0, top), min(height, top + side)
+    if x0 >= x1 or y0 >= y1:
+        return None
+    return (np.s_[y0:y1, x0:x1], np.s_[y0-top:y1-top, x0-left:x1-left])
+
+
+def copy_native_square(image, left, top, side):
+    square = np.zeros((side, side, *image.shape[2:]), dtype=image.dtype)
+    slices = native_slices(image.shape, left, top, side)
+    if slices is not None:
+        source, target = slices
+        square[target] = image[source]
+    return square
+
+
+def measure_preview(crop, radius, contour, visible=None):
     area_mm2 = calculate_dimensions(contour, radius)
     max_dim_mm, p1, p2 = calculate_max_dimension(contour, radius)
     vis = crop.copy()
@@ -94,12 +124,22 @@ def measure_preview(crop, radius, contour):
         cv2.line(vis, p1, p2, (0, 0, 255), 2)
         cv2.circle(vis, p1, 4, (0, 0, 255), -1)
         cv2.circle(vis, p2, 4, (0, 0, 255), -1)
-    return float(area_mm2), float(max_dim_mm), _make_tight_circle_png(vis)
+    return float(area_mm2), float(max_dim_mm), _display_crop(vis, visible)
 
 
-def save_analysis(crop, radius, mask, contour, method_name, output_dir):
+def _display_crop(image, visible):
+    if visible is None:
+        return _make_tight_circle_png(image)
+    window = tight_window(image)
+    bgra = cv2.cvtColor(image[window], cv2.COLOR_BGR2BGRA)
+    bgra[..., 3] = visible[window]
+    bgra[bgra[..., 3] == 0] = 0
+    return bgra
+
+
+def save_analysis(crop, radius, mask, contour, method_name, output_dir, visible=None):
     os.makedirs(output_dir, exist_ok=True)
-    area_mm2, max_dim_mm, vis_tight = measure_preview(crop, radius, contour)
+    area_mm2, max_dim_mm, vis_tight = measure_preview(crop, radius, contour, visible)
     # circularity, asymmetry et color_variation désactivés — non affichés dans l'app
     _log(f"métriques: area={area_mm2:.3f} max_dim={max_dim_mm:.3f}")
 
@@ -123,7 +163,7 @@ def save_analysis(crop, radius, mask, contour, method_name, output_dir):
     # Image croppée
     cropped_image_path = None
     try:
-        crop_tight = _make_tight_circle_png(crop)
+        crop_tight = _display_crop(crop, visible)
         cropped_path = os.path.join(output_dir, "cropped_" + uuid.uuid4().hex + ".png")
         if cv2.imwrite(cropped_path, crop_tight):
             cropped_image_path = cropped_path

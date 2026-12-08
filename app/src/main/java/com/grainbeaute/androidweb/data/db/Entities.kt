@@ -44,6 +44,7 @@ data class CaptureEntity(
     val methodUsed: String? = null,
     val segmentationPointX: Float? = null,
     val segmentationPointY: Float? = null,
+    val processingMetadata: String? = null,
     val featureVector: String? = null,
     val suggestions: String? = null,
     val isConfident: Boolean = false,

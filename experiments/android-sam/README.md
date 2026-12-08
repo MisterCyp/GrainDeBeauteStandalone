@@ -44,7 +44,7 @@ diamètre. L'écran montre le contour sélectionné en bleu, le cadre en jaune e
 son éventuel remplissage noir. Le seuil (0,025) et le coefficient de recadrage (2) peuvent être
 modifiés puis restaurés.
 
-Le modèle FP32 est `src/main/assets/ima-plusplus-localisation-192.onnx`. Pour le régénérer depuis
+Le modèle FP32 est partagé dans `shared/ima-localisation/assets/ima-plusplus-localisation-192.onnx`. Pour le régénérer depuis
 le checkpoint epoch 29 et recréer les fixtures de parité :
 
 ```powershell

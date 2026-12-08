@@ -3,6 +3,7 @@ package com.grainbeaute.samlab
 import android.graphics.BitmapFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.grainbeaute.localisation.ImaPlusPlusLocalizationEngine
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs

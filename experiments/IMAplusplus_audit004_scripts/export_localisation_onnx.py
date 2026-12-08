@@ -70,7 +70,7 @@ def main():
     parser.add_argument("--checkpoint", type=Path, default=here / "localisation_training_v2/best.pt")
     parser.add_argument("--input", type=Path, default=test_assets / "ima-localisation-input.png")
     parser.add_argument("--onnx", type=Path,
-                        default=here.parent.parent / "experiments/android-sam/src/main/assets/ima-plusplus-localisation-192.onnx")
+                        default=here.parent.parent / "shared/ima-localisation/assets/ima-plusplus-localisation-192.onnx")
     parser.add_argument("--fixtures", type=Path,
                         default=test_assets)
     args = parser.parse_args()

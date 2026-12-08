@@ -74,6 +74,7 @@ data class LocalCapture(
     val analysisResult: LocalAnalysisResult? = null,
     val createdAt: Long,
     val segmentationPoint: SegmentationPoint? = null,
+    val processingMetadata: String? = null,
 )
 
 data class SegmentationPoint(val x: Float, val y: Float)

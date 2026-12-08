@@ -276,24 +276,29 @@ class LocalRepository(private val context: Context) {
     private suspend fun runAnalysis(captureId: Int, imagePath: String) {
         Log.d("GrainAnalysis", "START captureId=$captureId imagePath=$imagePath")
         try {
-            val py = Python.getInstance()
-            val runner = py.getModule("analysis_runner")
-            Log.d("GrainAnalysis", "Module analysis_runner chargé, appel run_analysis...")
-            // Python retourne un JSON string (le dict PyObject ne supporte pas l'accès par String key)
-            val jsonStr = runner.callAttr("run_analysis", imagePath, imagesDir.absolutePath).toString()
+            val (jsonStr, options) = CaptureSegmentationEditor.automatic(context, imagePath, imagesDir)
             val result = JsonParser.parseString(jsonStr).asJsonObject
             Log.d("GrainAnalysis", "run_analysis OK method=${result.get("method_used")?.asString}")
 
-            db.withTransaction {
-                val entity = captureDao.getById(captureId) ?: return@withTransaction
-                captureDao.update(analysisResult(entity, result, null))
+            var saved = false
+            try {
+                saved = db.withTransaction {
+                    val entity = captureDao.getById(captureId) ?: return@withTransaction false
+                    if (entity.status != "pending" || entity.imagePath != imagePath) return@withTransaction false
+                    captureDao.update(analysisResult(entity, result, null, options))
+                    true
+                }
+            } finally {
+                if (!saved) result.deleteImages()
             }
             Log.d("GrainAnalysis", "DONE captureId=$captureId status=done area=${result.get("area_mm2")?.asFloat}")
         } catch (e: Exception) {
             val fullTrace = e.stackTraceToString()
             Log.e("GrainAnalysis", "FAILED captureId=$captureId\n$fullTrace")
             val entity = captureDao.getById(captureId) ?: return
-            captureDao.update(entity.copy(status = "error", errorMessage = e.message ?: "Erreur inconnue"))
+            if (entity.status == "pending" && entity.imagePath == imagePath) {
+                captureDao.update(entity.copy(status = "error", errorMessage = e.message ?: "Erreur inconnue"))
+            }
         }
     }
 
@@ -302,7 +307,6 @@ class LocalRepository(private val context: Context) {
         preview: CaptureSegmentationEditor.Preview,
     ): LocalCapture = withContext(Dispatchers.IO + NonCancellable) {
         val result = JsonParser.parseString(editor.save(preview, imagesDir)).asJsonObject
-        val files = listOfNotNull(result.path("analyzed_image_path"), result.path("cropped_image_path"))
         var saved = false
         try {
             val updated = db.withTransaction {
@@ -310,12 +314,12 @@ class LocalRepository(private val context: Context) {
                 check(current.status != "pending" && current.analyzedImagePath == editor.previousResultPath) {
                     "L’analyse a changé. Rouvre la photo avant de modifier le détourage."
                 }
-                analysisResult(current, result, preview.point).also { captureDao.update(it) }
+                analysisResult(current, result, preview.point, preview.options).also { captureDao.update(it) }
             }
             saved = true
             updated.toLocalCapture()
         } finally {
-            if (!saved) files.forEach { File(it).delete() }
+            if (!saved) result.deleteImages()
         }
     }
 
@@ -323,10 +327,16 @@ class LocalRepository(private val context: Context) {
         entity: CaptureEntity,
         result: JsonObject,
         point: SegmentationPoint?,
+        options: ProcessingOptions,
     ): CaptureEntity {
         val vector: List<Float>? = result.get("feature_vector")?.takeUnless { it.isJsonNull }
             ?.let { gson.fromJson(it, object : TypeToken<List<Float>>() {}.type) }
         val match = vector?.let { runMatching(entity.id, it) }
+        val metadata = JsonObject().apply {
+            add("options", gson.toJsonTree(options))
+            add("native_region", result.get("native_region"))
+            add("spacer_radius_px", result.get("spacer_radius_px"))
+        }
         return entity.copy(
             status = "done",
             errorMessage = null,
@@ -340,6 +350,7 @@ class LocalRepository(private val context: Context) {
             methodUsed = result.path("method_used"),
             segmentationPointX = point?.x,
             segmentationPointY = point?.y,
+            processingMetadata = metadata.toString(),
             featureVector = vector?.let { gson.toJson(it) },
             suggestions = match?.first,
             isConfident = match?.second ?: false,
@@ -347,6 +358,10 @@ class LocalRepository(private val context: Context) {
     }
 
     private fun JsonObject.path(name: String): String? = get(name)?.takeUnless { it.isJsonNull }?.asString
+
+    private fun JsonObject.deleteImages() {
+        listOfNotNull(path("analyzed_image_path"), path("cropped_image_path")).forEach { File(it).delete() }
+    }
 
     private suspend fun runMatching(
         excludeCaptureId: Int,
@@ -450,6 +465,7 @@ class LocalRepository(private val context: Context) {
             analysisResult = ar,
             createdAt = createdAt,
             segmentationPoint = segmentationPointX?.let { x -> segmentationPointY?.let { y -> SegmentationPoint(x, y) } },
+            processingMetadata = processingMetadata,
         )
     }
 

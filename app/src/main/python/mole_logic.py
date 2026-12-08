@@ -231,7 +231,8 @@ def _apply_robust_smoothing(mask, kernel_size=21, simplify_factor=0.005, visible
     
     return smoothed_mask, approx_cnt
 
-def segment_mole_smart(spacer_crop):
+def segment_mole_smart(spacer_crop, core_ratio=0.75, probe_ratio=0.85, wide_ratio=0.9,
+                       growth_limit=1.30, visible=None):
     """
     Choisit automatiquement la meilleure méthode de segmentation :
     - Calcule le ratio de croissance entre les seuils 0.75 et 0.85.
@@ -240,8 +241,8 @@ def segment_mole_smart(spacer_crop):
     Applique ensuite un lissage robuste au résultat.
     """
     # 1. Calcul des aires pour décision
-    _, cnt_75 = segment_mole_fixed_threshold(spacer_crop, thresh_ratio=0.75)
-    _, cnt_85 = segment_mole_fixed_threshold(spacer_crop, thresh_ratio=0.85)
+    _, cnt_75 = segment_mole_fixed_threshold(spacer_crop, thresh_ratio=core_ratio)
+    _, cnt_85 = segment_mole_fixed_threshold(spacer_crop, thresh_ratio=probe_ratio)
     
     if cnt_75 is None: return None, None, "NONE", 0
     
@@ -253,15 +254,15 @@ def segment_mole_smart(spacer_crop):
     
     # 2. Décision automatique du masque brut
     method_name = ""
-    if growth_ratio > 1.30:
-        raw_mask, _ = segment_mole_hysteresis(spacer_crop, core_ratio=0.75, wide_ratio=0.9)
+    if growth_ratio > growth_limit:
+        raw_mask, _ = segment_mole_hysteresis(spacer_crop, core_ratio=core_ratio, wide_ratio=wide_ratio)
         method_name = "HYST"
     else:
-        raw_mask, _ = segment_mole_fixed_threshold(spacer_crop, thresh_ratio=0.75)
+        raw_mask, _ = segment_mole_fixed_threshold(spacer_crop, thresh_ratio=core_ratio)
         method_name = "FIXE"
 
     # 3. Application du lissage robuste final
-    m, c = _apply_robust_smoothing(raw_mask)
+    m, c = _apply_robust_smoothing(raw_mask, visible=visible)
     return m, c, method_name, growth_ratio
 
 # --- 4. CALCUL DES CARACTÉRISTIQUES (ABCDE) ---

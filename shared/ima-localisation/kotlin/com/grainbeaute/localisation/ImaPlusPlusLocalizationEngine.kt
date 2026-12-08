@@ -1,4 +1,4 @@
-package com.grainbeaute.samlab
+package com.grainbeaute.localisation
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
@@ -22,9 +22,8 @@ import kotlin.math.round
 /**
  * Localisation IMA++ indépendante de l'interface du Labo.
  *
- * L'entrée est le crop circulaire natif BGRA produit par [lab_crop.py]. La session ONNX est
- * conservée pendant toute la vie du moteur. Une instance ne doit exécuter qu'une inférence à la
- * fois ; le Labo l'appelle depuis son worker mono-thread et conserve l'instance.
+ * L'entrée est le carré natif de l'embout. Chaque appelant sérialise les inférences et
+ * conserve l'instance pour réutiliser la session ONNX.
  */
 class ImaPlusPlusLocalizationEngine(private val context: Context) : AutoCloseable {
     data class Settings(
@@ -33,7 +32,7 @@ class ImaPlusPlusLocalizationEngine(private val context: Context) : AutoCloseabl
     ) {
         init {
             require(probabilityThreshold in 0f..1f) { "Le seuil doit être compris entre 0 et 1." }
-            require(cropFactor > 0f) { "Le coefficient de recadrage doit être positif." }
+            require(cropFactor.isFinite() && cropFactor > 0f) { "Le coefficient de recadrage doit être positif." }
         }
     }
 
@@ -83,12 +82,13 @@ class ImaPlusPlusLocalizationEngine(private val context: Context) : AutoCloseabl
         }
     }
 
-    fun localize(nativeCircularBitmap: Bitmap, settings: Settings = Settings()): Result {
+    data class Prediction(val probabilities: FloatArray, val preprocessingMs: Double, val inferenceMs: Double)
+
+    fun predict(nativeCircularBitmap: Bitmap): Prediction {
         require(nativeCircularBitmap.width == nativeCircularBitmap.height) {
             "Le crop circulaire natif doit être carré."
         }
-        val totalStart = SystemClock.elapsedRealtimeNanos()
-        val preprocessingStart = totalStart
+        val preprocessingStart = SystemClock.elapsedRealtimeNanos()
         val input = preprocess(nativeCircularBitmap)
         val preprocessingMs = elapsedMs(preprocessingStart)
 
@@ -107,9 +107,15 @@ class ImaPlusPlusLocalizationEngine(private val context: Context) : AutoCloseabl
             }
         }
         val inferenceMs = elapsedMs(inferenceStart)
+        return Prediction(FloatArray(logits.size) { i -> sigmoid(logits[i]) }, preprocessingMs, inferenceMs)
+    }
+
+    fun localize(nativeCircularBitmap: Bitmap, settings: Settings = Settings()): Result {
+        val totalStart = SystemClock.elapsedRealtimeNanos()
+        val prediction = predict(nativeCircularBitmap)
 
         val postprocessingStart = SystemClock.elapsedRealtimeNanos()
-        val probabilities = FloatArray(logits.size) { i -> sigmoid(logits[i]) }
+        val probabilities = prediction.probabilities
         val component = selectCenterWeighted(probabilities, settings.probabilityThreshold)
         val nativeCrop = component?.let {
             mapCropToNative(it, settings.cropFactor, nativeCircularBitmap.width)
@@ -124,8 +130,8 @@ class ImaPlusPlusLocalizationEngine(private val context: Context) : AutoCloseabl
             nativeCrop = nativeCrop,
             croppedBitmap = cropped,
             timings = Timings(
-                preprocessingMs = preprocessingMs,
-                inferenceMs = inferenceMs,
+                preprocessingMs = prediction.preprocessingMs,
+                inferenceMs = prediction.inferenceMs,
                 postprocessingMs = postprocessingMs,
                 totalMs = elapsedMs(totalStart),
             ),
@@ -229,6 +235,10 @@ class ImaPlusPlusLocalizationEngine(private val context: Context) : AutoCloseabl
         private const val CENTER = 95.5
         private const val RADIUS = 96.0
 
+        fun selectCrop(prediction: Prediction, settings: Settings, nativeSize: Int): NativeCrop? =
+            selectCenterWeighted(prediction.probabilities, settings.probabilityThreshold)
+                ?.let { mapCropToNative(it, settings.cropFactor, nativeSize) }
+
         internal fun elapsedMs(start: Long): Double =
             (SystemClock.elapsedRealtimeNanos() - start) / 1_000_000.0
 
@@ -266,11 +276,8 @@ class ImaPlusPlusLocalizationEngine(private val context: Context) : AutoCloseabl
                 var minY = SIZE
                 var maxX = -1
                 var maxY = -1
-                val members = IntArray(active.size)
-                var count = 0
                 while (head < tail) {
                     val index = queue[head++]
-                    members[count++] = index
                     val x = index % SIZE
                     val y = index / SIZE
                     mass += probabilities[index]
@@ -290,11 +297,11 @@ class ImaPlusPlusLocalizationEngine(private val context: Context) : AutoCloseabl
                         }
                     }
                 }
-                val distance = hypot(sumX / count - CENTER, sumY / count - CENTER) / RADIUS
+                val distance = hypot(sumX / tail - CENTER, sumY / tail - CENTER) / RADIUS
                 val score = mass * exp(-2.0 * distance * distance)
                 if (best == null || score > best.score) {
                     val mask = BooleanArray(active.size)
-                    for (i in 0 until count) mask[members[i]] = true
+                    for (i in 0 until tail) mask[queue[i]] = true
                     best = Component(mask, minX, minY, maxX - minX + 1, maxY - minY + 1,
                         mass, distance, score)
                 }
