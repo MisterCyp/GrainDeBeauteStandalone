@@ -47,11 +47,6 @@ android {
     }
 
     buildTypes {
-        create("samperf") {
-            initWith(getByName("debug"))
-            applicationIdSuffix = ".samperf"
-            matchingFallbacks += "debug"
-        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")

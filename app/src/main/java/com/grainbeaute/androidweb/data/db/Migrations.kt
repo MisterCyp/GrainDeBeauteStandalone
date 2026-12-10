@@ -155,7 +155,7 @@ object Migrations {
         }
     }
 
-    /** Point de guidage SAM en coordonnées normalisées dans le crop. */
+    /** Point de guidage du détourage en coordonnées normalisées dans le crop. */
     val MIGRATION_7_8 = object : Migration(7, 8) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE `captures` ADD COLUMN `segmentationPointX` REAL")
@@ -169,6 +169,19 @@ object Migrations {
         }
     }
 
+    /** Métadonnées et masques nécessaires à l'amélioration future du modèle. */
+    val MIGRATION_9_10 = object : Migration(9, 10) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `captures` ADD COLUMN `automaticMaskPath` TEXT")
+            db.execSQL("ALTER TABLE `captures` ADD COLUMN `finalMaskPath` TEXT")
+            db.execSQL("ALTER TABLE `captures` ADD COLUMN `automaticThreshold` REAL")
+            db.execSQL("ALTER TABLE `captures` ADD COLUMN `finalThreshold` REAL")
+            db.execSQL("ALTER TABLE `captures` ADD COLUMN `hasManualEdits` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `captures` ADD COLUMN `segmentationModelVersion` TEXT")
+            db.execSQL("ALTER TABLE `captures` ADD COLUMN `postprocessingVersion` TEXT")
+        }
+    }
+
     val ALL = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
-        MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+        MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
 }

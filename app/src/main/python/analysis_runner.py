@@ -137,7 +137,8 @@ def _display_crop(image, visible):
     return bgra
 
 
-def save_analysis(crop, radius, mask, contour, method_name, output_dir, visible=None):
+def save_analysis(crop, radius, mask, contour, method_name, output_dir, visible=None,
+                  automatic_mask=None):
     os.makedirs(output_dir, exist_ok=True)
     area_mm2, max_dim_mm, vis_tight = measure_preview(crop, radius, contour, visible)
     # circularity, asymmetry et color_variation désactivés — non affichés dans l'app
@@ -173,6 +174,15 @@ def save_analysis(crop, radius, mask, contour, method_name, output_dir, visible=
     except Exception:
         _log(f"EXCEPTION writing cropped image:\n{traceback.format_exc()}")
 
+    final_mask_path = os.path.join(output_dir, "mask_final_" + uuid.uuid4().hex + ".png")
+    if not cv2.imwrite(final_mask_path, mask.astype(np.uint8)):
+        raise OSError("Impossible d’enregistrer le masque final")
+    automatic_mask_path = None
+    if automatic_mask is not None:
+        automatic_mask_path = os.path.join(output_dir, "mask_auto_" + uuid.uuid4().hex + ".png")
+        if not cv2.imwrite(automatic_mask_path, automatic_mask.astype(np.uint8)):
+            raise OSError("Impossible d’enregistrer le masque automatique")
+
     result = {
         "area_mm2": float(area_mm2),
         "max_dimension_mm": float(max_dim_mm),
@@ -180,6 +190,8 @@ def save_analysis(crop, radius, mask, contour, method_name, output_dir, visible=
         "analyzed_image_path": analyzed_path,
         "cropped_image_path": cropped_image_path,
         "feature_vector": feature_vector,
+        "automatic_mask_path": automatic_mask_path,
+        "final_mask_path": final_mask_path,
     }
     _log(f"SUCCESS — returning JSON results")
     return json.dumps(result)

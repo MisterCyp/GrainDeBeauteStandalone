@@ -75,6 +75,13 @@ data class LocalCapture(
     val createdAt: Long,
     val segmentationPoint: SegmentationPoint? = null,
     val processingMetadata: String? = null,
+    val automaticMaskPath: String? = null,
+    val finalMaskPath: String? = null,
+    val automaticThreshold: Float? = null,
+    val finalThreshold: Float? = null,
+    val hasManualEdits: Boolean = false,
+    val segmentationModelVersion: String? = null,
+    val postprocessingVersion: String? = null,
 )
 
 data class SegmentationPoint(val x: Float, val y: Float)

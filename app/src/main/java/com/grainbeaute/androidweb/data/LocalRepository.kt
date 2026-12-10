@@ -233,7 +233,8 @@ class LocalRepository(private val context: Context) {
 
     suspend fun deleteCapture(id: Int) = withContext(Dispatchers.IO) {
         val entity = captureDao.getById(id) ?: return@withContext
-        listOfNotNull(entity.imagePath, entity.analyzedImagePath, entity.croppedImagePath)
+        listOfNotNull(entity.imagePath, entity.analyzedImagePath, entity.croppedImagePath,
+            entity.automaticMaskPath, entity.finalMaskPath)
             .forEach { File(it).delete() }
         captureDao.delete(entity)
     }
@@ -334,8 +335,13 @@ class LocalRepository(private val context: Context) {
         val match = vector?.let { runMatching(entity.id, it) }
         val metadata = JsonObject().apply {
             add("options", gson.toJsonTree(options))
-            add("native_region", result.get("native_region"))
             add("spacer_radius_px", result.get("spacer_radius_px"))
+            add("automatic_threshold", result.get("automatic_threshold"))
+            add("final_threshold", result.get("final_threshold"))
+            add("model_version", result.get("model_version"))
+            add("postprocessing_version", result.get("postprocessing_version"))
+            addProperty("point_x", point?.x)
+            addProperty("point_y", point?.y)
         }
         return entity.copy(
             status = "done",
@@ -351,6 +357,13 @@ class LocalRepository(private val context: Context) {
             segmentationPointX = point?.x,
             segmentationPointY = point?.y,
             processingMetadata = metadata.toString(),
+            automaticMaskPath = result.path("automatic_mask_path"),
+            finalMaskPath = result.path("final_mask_path"),
+            automaticThreshold = result.floatPath("automatic_threshold"),
+            finalThreshold = result.floatPath("final_threshold"),
+            hasManualEdits = result.get("manual_edits")?.takeUnless { it.isJsonNull }?.asBoolean ?: false,
+            segmentationModelVersion = result.path("model_version"),
+            postprocessingVersion = result.path("postprocessing_version"),
             featureVector = vector?.let { gson.toJson(it) },
             suggestions = match?.first,
             isConfident = match?.second ?: false,
@@ -358,9 +371,11 @@ class LocalRepository(private val context: Context) {
     }
 
     private fun JsonObject.path(name: String): String? = get(name)?.takeUnless { it.isJsonNull }?.asString
+    private fun JsonObject.floatPath(name: String): Float? = get(name)?.takeUnless { it.isJsonNull }?.asFloat
 
     private fun JsonObject.deleteImages() {
-        listOfNotNull(path("analyzed_image_path"), path("cropped_image_path")).forEach { File(it).delete() }
+        listOfNotNull(path("analyzed_image_path"), path("cropped_image_path"),
+            path("automatic_mask_path"), path("final_mask_path")).forEach { File(it).delete() }
     }
 
     private suspend fun runMatching(
@@ -466,6 +481,13 @@ class LocalRepository(private val context: Context) {
             createdAt = createdAt,
             segmentationPoint = segmentationPointX?.let { x -> segmentationPointY?.let { y -> SegmentationPoint(x, y) } },
             processingMetadata = processingMetadata,
+            automaticMaskPath = automaticMaskPath,
+            finalMaskPath = finalMaskPath,
+            automaticThreshold = automaticThreshold,
+            finalThreshold = finalThreshold,
+            hasManualEdits = hasManualEdits,
+            segmentationModelVersion = segmentationModelVersion,
+            postprocessingVersion = postprocessingVersion,
         )
     }
 

@@ -1,4 +1,0 @@
-SAM 2.1 Hiera Tiny is copyright Meta Platforms, Inc. and affiliates.
-The ONNX assets are a converted image-only export by cstr:
-https://huggingface.co/cstr/sam2.1-hiera-tiny-ONNX
-The weights are distributed under Apache License 2.0 (SAM2-LICENSE.txt).

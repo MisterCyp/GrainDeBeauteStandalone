@@ -3,16 +3,12 @@ import json
 import cv2
 import numpy as np
 
-from analysis_runner import (
-    _display_crop, copy_native_square, load_capture_frame, measure_preview, native_slices,
-    save_analysis, tight_window,
+from analysis_runner import _display_crop, load_capture_frame, measure_preview, save_analysis, tight_window
+from ima_segmentation import (
+    MODEL_VERSION, POSTPROCESS_VERSION, largest_contour, paint_stroke,
+    resize_probabilities, select_component,
 )
-from mole_logic import (
-    _apply_robust_smoothing, segment_mole_fixed_threshold, segment_mole_hysteresis,
-    segment_mole_smart,
-)
-
-MASK_SIZE = 256
+from mole_logic import _apply_robust_smoothing, segment_mole_fixed_threshold, segment_mole_hysteresis, segment_mole_smart
 
 
 class SegmentationEditor:
@@ -23,151 +19,167 @@ class SegmentationEditor:
         self.visible = self.image[..., 3] > 0
         if not cv2.imwrite(preview_crop, self.image):
             raise OSError("Impossible de préparer la photo")
+        self.probabilities = None
         self.draft = None
-        self.use_full_field()
+        self.automatic_mask = None
+        self.automatic_threshold = None
+        self.final_threshold = None
+        self.anchor = None
+        self.manual_edits = False
+        self.undo_stack = []
+        self.redo_stack = []
 
-    def use_full_field(self):
-        self.draft = None
-        self.region = None
-        self.region_image = None
+    def load_ima_probabilities(self, path):
+        values = np.fromfile(path, dtype="<f4")
+        if values.size != 192 * 192:
+            raise ValueError("La prédiction IMA++ est incomplète.")
+        self.probabilities = resize_probabilities(values.reshape(192, 192), self.visible.shape)
 
-    def use_localized_region(self, left, top, side):
-        self.draft = None
-        height, width = self.visible.shape
-        if not 0 < side <= 6 * max(height, width):
-            raise ValueError("Dimensions du recadrage IMA++ hors limites.")
-        self.region_image = copy_native_square(self.image, left, top, side)
-        if not self.region_image[..., 3].any():
-            raise ValueError("Le recadrage IMA++ ne recouvre pas l’embout.")
-        self.region = left, top, side
-
-    def write_region_input(self, destination):
-        image = self.region_image if self.region is not None else self.image
-        if not cv2.imwrite(destination, image):
-            raise OSError("Impossible de préparer le recadrage pour SAM.")
-
-    def automatic_point(self):
-        height, width = self.visible.shape
-        _, contour, _, _ = segment_mole_smart(self.crop)
-        if contour is not None:
-            inner = self._visible_contour(contour)
-            border = self.visible & (cv2.erode(self.visible.astype(np.uint8),
-                                               np.ones((7, 7), np.uint8)) == 0)
-            if np.any(inner[border]):
-                # Un noyau compact est plus fiable si le contour final a
-                # débordé jusqu’au bord et couvre une zone beaucoup plus vaste.
-                _, core = segment_mole_fixed_threshold(self.crop)
-                if core is not None and 0 < 8 * cv2.contourArea(core) < cv2.contourArea(contour):
-                    alternative = self._visible_contour(core)
-                    if np.any(alternative) and not np.any(alternative[border]):
-                        inner = alternative
-            distance = cv2.distanceTransform(cv2.copyMakeBorder(inner, 1, 1, 1, 1, cv2.BORDER_CONSTANT),
-                                             cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
-            _, depth, _, (x, y) = cv2.minMaxLoc(distance)
-            if depth > 0:
-                return json.dumps([(x - 1 + .5) / width, (y - 1 + .5) / height])
-        return "[0.5, 0.5]"
-
-    def _visible_contour(self, contour):
-        filled = np.zeros(self.crop.shape[:2], np.uint8)
-        cv2.drawContours(filled, [contour], -1, 255, cv2.FILLED)
-        inner = filled[self.window].copy()
-        inner[~self.visible] = 0
-        return inner
-
-    def _opencv_contour(self, mode, core=.75, probe=.85, wide=.9, growth=1.30):
-        if self.region is None:
-            image, field = self.crop, self.field > 0
-        else:
-            image = cv2.cvtColor(self.region_image, cv2.COLOR_BGRA2BGR)
-            field = self.region_image[..., 3] > 0
-        if mode == "OPENCV":
-            mask, contour, method, _ = segment_mole_smart(image, core, probe, wide, growth, visible=field)
-        else:
-            if mode == "FIXED":
-                raw, _ = segment_mole_fixed_threshold(image, core)
-                method = "FIXE"
-            elif mode == "HYSTERESIS":
-                raw, _ = segment_mole_hysteresis(image, core, wide)
-                method = "HYST"
-            else:
-                raise ValueError("Méthode de détourage inconnue.")
-            mask, contour = _apply_robust_smoothing(raw, visible=field)
-        if self.region is not None and mask is not None and contour is not None:
-            left, top, _ = self.region
-            mask, contour = self._project_contour(mask, contour, left, top)
-        return mask, contour, method
-
-    def preview_opencv(self, mode, core, probe, wide, growth, destination):
-        return self._preview(*self._opencv_contour(mode, core, probe, wide, growth), destination)
-
-    def preview_sam(self, logits_path, fx, fy, threshold, destination):
-        logits = np.fromfile(logits_path, dtype="<f4")
-        if logits.size != MASK_SIZE * MASK_SIZE:
-            raise ValueError("Le résultat SAM est incomplet.")
-        visible = self.region_image[..., 3] > 0 if self.region is not None else self.visible
-        height, width = visible.shape
-        scores = cv2.resize(logits.reshape(MASK_SIZE, MASK_SIZE), (width, height), interpolation=cv2.INTER_LINEAR)
-        active = (scores > threshold) & visible
-        x = min(int(fx * active.shape[1]), active.shape[1] - 1)
-        y = min(int(fy * active.shape[0]), active.shape[0] - 1)
-        _, labels = cv2.connectedComponents(active.astype(np.uint8))
-        target = labels[y, x]
-        if target == 0:
-            raise ValueError("Place le point à l’intérieur du grain, puis réessaie.")
-        component = labels == target
-        if component.sum() >= .95 * visible.sum():
-            raise ValueError("SAM a sélectionné presque toute la photo. Déplace le point sur le grain.")
-        mask = component.astype(np.uint8) * 255
-        smoothed, contour = _apply_robust_smoothing(mask, visible=visible)
-        if contour is None or cv2.contourArea(contour) <= 0:
-            # Le lissage peut effacer un très petit masque.
-            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            contour = max(contours, key=cv2.contourArea)
-            smoothed = mask
-        left, top = self.region[:2] if self.region is not None else (0, 0)
-        full_mask, full_contour = self._project_contour(smoothed, contour, left, top)
-        return self._preview(full_mask, full_contour, "SAM", destination)
-
-    def _project_contour(self, mask, contour, left, top):
-        # Pas de mise à l'échelle : une translation entière vers le cadre natif.
-        left += self.window[1].start
-        top += self.window[0].start
+    def _to_full_mask(self, display_mask):
         full = np.zeros(self.crop.shape[:2], np.uint8)
-        slices = native_slices(full.shape, left, top, mask.shape[0])
-        if slices is None:
-            raise ValueError("Le contour est hors de l’image.")
-        target, source = slices
-        full[target] = mask[source]
-        return full, contour + np.array([left, top], dtype=contour.dtype)
+        full[self.window] = display_mask.astype(np.uint8) * 255
+        full[self.field == 0] = 0
+        return full
 
-    def _preview(self, mask, contour, method, destination):
-        self.draft = None
-        if mask is None or contour is None or cv2.contourArea(contour) <= 0:
-            raise ValueError("Aucun contour utilisable. Essaie SAM et place le point sur le grain.")
+    def _display_mask(self, full_mask):
+        return (full_mask[self.window] > 0) & self.visible
+
+    def _set_draft(self, mask, method, threshold=None):
+        contour = largest_contour(mask)
+        if contour is None or cv2.contourArea(contour) <= 0:
+            raise ValueError("Aucun contour utilisable. Indique le grain ou utilise la correction manuelle.")
+        self.draft = mask.astype(np.uint8), contour, method
+        self.final_threshold = threshold
+
+    def _preview(self, destination):
+        if self.draft is None:
+            raise ValueError("Aucun masque à afficher.")
+        mask, contour, _ = self.draft
         area, diameter, image = measure_preview(self.crop, self.radius, contour, self.field)
         if not cv2.imwrite(destination, image):
             raise OSError("Impossible d’afficher l’aperçu.")
-        self.draft = mask, contour, method
         return json.dumps({"area": area, "diameter": diameter})
 
-    def save(self, output_dir):
-        if self.draft is None:
-            raise ValueError("Calcule un détourage avant de l’enregistrer.")
-        result = json.loads(save_analysis(self.crop, self.radius, *self.draft, output_dir, visible=self.field))
-        if self.region is not None:
-            left, top, side = self.region
-            result["native_region"] = [
-                self.frame_origin[0] + self.window[1].start + left,
-                self.frame_origin[1] + self.window[0].start + top,
-                side,
-            ]
-        result["spacer_radius_px"] = int(self.radius)
+    def preview_ima(self, threshold, anchor_x, anchor_y, destination):
+        if self.probabilities is None:
+            raise ValueError("La prédiction IMA++ n’est pas chargée.")
+        anchor = None
+        if anchor_x >= 0 and anchor_y >= 0:
+            anchor = (anchor_x * self.visible.shape[1], anchor_y * self.visible.shape[0])
+            self.anchor = (float(anchor_x), float(anchor_y))
+        selected, used_threshold = select_component(self.probabilities, threshold, self.visible, anchor)
+        if selected is None:
+            raise ValueError("IMA++ ne trouve aucune région pertinente près du point indiqué. Utilise le pinceau manuel.")
+        full = self._to_full_mask(selected)
+        self._set_draft(full, "IMA++", used_threshold)
+        if self.automatic_mask is None:
+            self.automatic_mask = full.copy()
+            self.automatic_threshold = float(threshold)
+        self.manual_edits = False
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        result = json.loads(self._preview(destination))
+        result["threshold_used"] = float(used_threshold)
         return json.dumps(result)
 
-    def process_automatic(self, output_dir):
-        self.draft = self._opencv_contour("OPENCV")
-        mask, contour, _ = self.draft
-        if mask is None or contour is None or cv2.contourArea(contour) <= 0:
-            raise ValueError("Échec du détourage OpenCV dans la zone analysée.")
-        return self.save(output_dir)
+    def preview_opencv(self, mode, core, probe, wide, growth, destination):
+        if mode == "OPENCV":
+            mask, contour, method, _ = segment_mole_smart(
+                self.crop, core, probe, wide, growth, visible=self.field > 0,
+            )
+        else:
+            if mode == "FIXED":
+                raw, _ = segment_mole_fixed_threshold(self.crop, core)
+                method = "FIXE"
+            elif mode == "HYSTERESIS":
+                raw, _ = segment_mole_hysteresis(self.crop, core, wide)
+                method = "HYST"
+            else:
+                raise ValueError("Méthode OpenCV inconnue.")
+            mask, contour = _apply_robust_smoothing(raw, visible=self.field > 0)
+        if mask is None or contour is None:
+            raise ValueError("OpenCV ne trouve aucun contour utilisable.")
+        self.draft = mask.astype(np.uint8), contour, method
+        self.final_threshold = None
+        self.manual_edits = False
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        return self._preview(destination)
+
+    def begin_manual(self, empty, destination):
+        full = np.zeros(self.crop.shape[:2], np.uint8) if empty or self.draft is None else self.draft[0].copy()
+        self.draft = (full, largest_contour(full), "MANUEL")
+        self.manual_edits = True
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        return self._preview_manual(destination)
+
+    def apply_brush(self, points_json, radius_px, add, destination):
+        if self.draft is None:
+            self.begin_manual(True, destination)
+        points = json.loads(points_json)
+        if not points:
+            return self._preview_manual(destination)
+        current = self._display_mask(self.draft[0]).astype(np.uint8)
+        self.undo_stack.append(current.copy())
+        if len(self.undo_stack) > 30:
+            self.undo_stack.pop(0)
+        self.redo_stack.clear()
+        radius = max(1, int(round(radius_px)))
+        pixel_points = [
+            (int(np.clip(p[0] * current.shape[1], 0, current.shape[1] - 1)),
+             int(np.clip(p[1] * current.shape[0], 0, current.shape[0] - 1))) for p in points
+        ]
+        current = paint_stroke(current, pixel_points, radius, add, self.visible)
+        return self._set_manual_display(current, destination)
+
+    def undo_manual(self, destination):
+        if not self.undo_stack:
+            return self._preview_manual(destination)
+        self.redo_stack.append(self._display_mask(self.draft[0]).astype(np.uint8))
+        return self._set_manual_display(self.undo_stack.pop(), destination)
+
+    def redo_manual(self, destination):
+        if not self.redo_stack:
+            return self._preview_manual(destination)
+        self.undo_stack.append(self._display_mask(self.draft[0]).astype(np.uint8))
+        return self._set_manual_display(self.redo_stack.pop(), destination)
+
+    def restore_automatic(self, destination):
+        if self.automatic_mask is None:
+            raise ValueError("Aucun masque automatique initial n’est disponible.")
+        self._set_draft(self.automatic_mask.copy(), "IMA++", self.automatic_threshold)
+        self.manual_edits = False
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        return self._preview(destination)
+
+    def _set_manual_display(self, display_mask, destination):
+        full = self._to_full_mask(display_mask > 0)
+        self.draft = (full, largest_contour(full), "MANUEL")
+        self.manual_edits = True
+        return self._preview_manual(destination)
+
+    def _preview_manual(self, destination):
+        if self.draft is None or self.draft[1] is None:
+            if not cv2.imwrite(destination, self.image):
+                raise OSError("Impossible d’afficher le masque manuel vide.")
+            return json.dumps({"area": 0.0, "diameter": 0.0})
+        return self._preview(destination)
+
+    def save(self, output_dir):
+        if self.draft is None or self.draft[1] is None:
+            raise ValueError("Le masque final est vide.")
+        result = json.loads(save_analysis(
+            self.crop, self.radius, *self.draft, output_dir, visible=self.field,
+            automatic_mask=self.automatic_mask,
+        ))
+        result.update({
+            "spacer_radius_px": int(self.radius),
+            "automatic_threshold": self.automatic_threshold,
+            "final_threshold": self.final_threshold,
+            "manual_edits": self.manual_edits,
+            "model_version": MODEL_VERSION,
+            "postprocessing_version": POSTPROCESS_VERSION,
+        })
+        return json.dumps(result)
